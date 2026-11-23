@@ -47,9 +47,6 @@
                     <Border x:Name="OfflineIndicator" Width="34" Height="32" Background="Transparent" Margin="0,0,2,0" ToolTip="No internet connection" Visibility="Collapsed">
                         <local:IconView Data="M2.5 10.5A13.5 13.5 0 0 1 21.5 10.5 M5.6 13.6A9 9 0 0 1 18.4 13.6 M8.8 16.8A4.5 4.5 0 0 1 15.2 16.8 M12 20h.01 M4 4l16 16" IconBrush="{DynamicResource B.Text}"/>
                     </Border>
-                    <Button x:Name="SearchButton" Style="{StaticResource IconButton}" ToolTip="Search" local:Hint.Tip="search" Click="SearchButton_Click">
-                        <local:IconView Data="M17.5 11a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0z M16 16l4.5 4.5"/>
-                    </Button>
                     <Button x:Name="SettingsButton" Style="{StaticResource IconButton}" ToolTip="Settings" Click="SettingsButton_Click">
                         <local:IconView Data="M12 9a3 3 0 1 1 0 6a3 3 0 1 1 0-6z M12 2.8l1.6 2.4 2.8-.7.6 2.8 2.6 1.3-1.2 2.6 1.2 2.6-2.6 1.3-.6 2.8-2.8-.7L12 21.2l-1.6-2.4-2.8.7-.6-2.8-2.6-1.3 1.2-2.6-1.2-2.6 2.6-1.3.6-2.8 2.8.7z"/>
                     </Button>
@@ -114,6 +111,13 @@
                                 <TextBlock Text="Open where I left off" VerticalAlignment="Center" FontSize="13" Foreground="{DynamicResource B.Text}"/>
                             </DockPanel>
                             <DockPanel Margin="12,6,8,6">
+                                <ToggleButton x:Name="SettingsToolsSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center" Click="SettingsTools_Click"/>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="Annotation tools in tool bar" FontSize="13" Foreground="{DynamicResource B.Text}"/>
+                                    <TextBlock Text="Off: they're still in the right-click menu and on their shortcuts" FontSize="11.5" TextWrapping="Wrap" MaxWidth="210" Margin="0,2,0,0" Foreground="{DynamicResource B.Muted}"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <DockPanel Margin="12,6,8,6">
                                 <ToggleButton x:Name="SettingsGlassSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center" Click="SettingsGlass_Click"/>
                                 <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
                                     <TextBlock Text="Tool bar transparency" FontSize="13" Foreground="{DynamicResource B.Text}"/>
@@ -128,7 +132,7 @@
                                 </StackPanel>
                             </DockPanel>
                             <Border Height="1" Margin="8,5" Background="{DynamicResource B.Hair}"/>
-                            <Button x:Name="SettingsUpdateItem" Style="{StaticResource MenuItemButton}" Click="SettingsUpdate_Click"><TextBlock x:Name="SettingsUpdateText" Text="Update app"/></Button>
+                            <Button x:Name="SettingsUpdateItem" Style="{StaticResource MenuItemButton}" Click="SettingsUpdate_Click"><DockPanel><TextBlock x:Name="SettingsUpdateNew" DockPanel.Dock="Right" Text="New" FontWeight="SemiBold" Foreground="{DynamicResource B.New}" Visibility="Collapsed"/><TextBlock x:Name="SettingsUpdateText" Text="Update app"/></DockPanel></Button>
                             <TextBlock x:Name="SettingsVersion" Margin="12,2,12,6" FontSize="12" Foreground="{DynamicResource B.Muted}"/>
                         </StackPanel>
                     </Border>
@@ -202,6 +206,37 @@
 
             <!-- ======================== viewer area -->
             <Grid x:Name="ViewerHost" Grid.Column="1" Background="{DynamicResource B.Viewer}" ClipToBounds="True">
+                <!-- the open file, or two side by side (split view) with a swap button on the line between them -->
+                <Grid x:Name="DocArea">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition x:Name="SplitGapCol" Width="0"/>
+                        <ColumnDefinition x:Name="RightPaneCol" Width="0"/>
+                    </Grid.ColumnDefinitions>
+                    <Rectangle x:Name="SplitLine" Grid.Column="1" Width="1" Fill="{DynamicResource B.Hair}" Visibility="Collapsed"/>
+                    <!-- along the top of the side the tool bar and the keys work on -->
+                    <Border x:Name="ActivePaneMark" Grid.Column="0" Height="3" VerticalAlignment="Top" Background="{DynamicResource B.Accent}"
+                            Visibility="Collapsed" IsHitTestVisible="False" Panel.ZIndex="2"/>
+                    <Button x:Name="SwapButton" Grid.ColumnSpan="3" Style="{StaticResource RoundButton}" HorizontalAlignment="Center" VerticalAlignment="Center"
+                            Panel.ZIndex="3" ToolTip="Swap sides" Click="SwapSides_Click" Visibility="Collapsed">
+                        <local:IconView Data="M4 8h14 M14 4l4 4-4 4 M20 16H6 M10 12l-4 4 4 4" Width="16" Height="16" RenderTransformOrigin="0.5,0.5">
+                            <local:IconView.RenderTransform>
+                                <RotateTransform x:Name="SwapTurn"/>
+                            </local:IconView.RenderTransform>
+                        </local:IconView>
+                    </Button>
+                </Grid>
+
+                <!-- while a file from the tabs list is held over the page: the half it would open on -->
+                <Border x:Name="SplitPreview" HorizontalAlignment="Left" Margin="10" CornerRadius="14" BorderThickness="2" Opacity="0" Visibility="Collapsed"
+                        Background="{DynamicResource B.AccentSoft}" BorderBrush="{DynamicResource B.Accent}" IsHitTestVisible="False">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="SplitPreviewShift"/>
+                    </Border.RenderTransform>
+                    <TextBlock x:Name="SplitPreviewText" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="20" FontSize="14" FontWeight="SemiBold"
+                               Foreground="{DynamicResource B.Accent}" TextTrimming="CharacterEllipsis"/>
+                </Border>
+
                 <!-- empty state -->
                 <StackPanel x:Name="EmptyState" HorizontalAlignment="Center" VerticalAlignment="Center">
                     <Image x:Name="StartLogo" Source="Assets/logo512.png" Width="220" Height="220" RenderOptions.BitmapScalingMode="HighQuality" HorizontalAlignment="Center"/>
@@ -232,9 +267,19 @@
                     <TextBlock x:Name="ToastText" FontSize="12.5" Foreground="{DynamicResource B.Text}"/>
                 </Border>
 
-                <!-- ======================== bottom toolbar (always shown) -->
+                <!-- ======================== floating toolbar (always shown). Its layer's columns follow the split view's
+                     halves, so the tool bar can be docked to an edge of one half. -->
+                <Grid x:Name="ToolbarLayer" Panel.ZIndex="30">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition x:Name="ToolbarGapCol" Width="0"/>
+                    <ColumnDefinition x:Name="ToolbarRightCol" Width="0"/>
+                </Grid.ColumnDefinitions>
+                <!-- while the tool bar is dragged near an edge: let go inside it to dock there (left and right: upright) -->
+                <Border x:Name="ToolbarTarget" Grid.ColumnSpan="3" HorizontalAlignment="Left" VerticalAlignment="Top" CornerRadius="16" BorderThickness="1.5"
+                        Background="#304A9EFF" BorderBrush="#A04A9EFF" Opacity="0" Visibility="Collapsed" IsHitTestVisible="False"/>
                 <Border x:Name="Toolbar" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="0,0,0,18" Padding="5"
-                        CornerRadius="16" Background="{DynamicResource B.Glass}" BorderBrush="{DynamicResource B.Hair}" BorderThickness="1" Panel.ZIndex="30"
+                        CornerRadius="16" Background="{DynamicResource B.Glass}" BorderBrush="{DynamicResource B.Hair}" BorderThickness="1"
                         MouseLeftButtonDown="Toolbar_MouseLeftButtonDown" MouseMove="Toolbar_MouseMove" MouseLeftButtonUp="Toolbar_MouseLeftButtonUp" LostMouseCapture="Toolbar_LostMouseCapture">
                     <Border.RenderTransform>
                         <TransformGroup>
@@ -248,47 +293,69 @@
                     <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
                         <RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
-                    <!-- docked Look up: the tool bar grows by opening one of these rooms, and the page sits on top of it -->
-                    <Border x:Name="ToolbarRoomAbove" Height="0"/>
-                    <Border x:Name="ToolbarRoomBelow" Grid.Row="2" Height="0"/>
-                    <StackPanel x:Name="ToolbarButtons" Grid.Row="1" Orientation="Horizontal">
-                        <Button x:Name="HomeButton" Style="{StaticResource IconButton}" Width="40" Height="40" ToolTip="Move the toolbar back to the bottom" Click="HomeButton_Click">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <!-- docked Look up: the tool bar grows by opening one of these rooms, and the page sits on top of it
+                         (above or below a lying tool bar, left or right of an upright one) -->
+                    <Border x:Name="ToolbarRoomAbove" Grid.Column="1" Height="0"/>
+                    <Border x:Name="ToolbarRoomBelow" Grid.Row="2" Grid.Column="1" Height="0"/>
+                    <Border x:Name="ToolbarRoomLeft" Grid.Row="1" Width="0"/>
+                    <Border x:Name="ToolbarRoomRight" Grid.Row="1" Grid.Column="2" Width="0"/>
+                    <StackPanel x:Name="ToolbarButtons" Grid.Row="1" Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Button x:Name="HomeButton" Style="{StaticResource IconButton}" Width="40" Height="40" ToolTip="Move the toolbar back to the middle of the bottom edge" Click="HomeButton_Click">
                             <local:IconView Data="M5 19h14"/>
                         </Button>
                         <ToggleButton x:Name="FullScreenToggle" Style="{StaticResource IconToggle}" Width="40" Height="40" ToolTip="Full screen" Click="FullScreenToggle_Click">
                             <local:IconView Data="M4 9V5a1 1 0 0 1 1-1h4 M15 4h4a1 1 0 0 1 1 1v4 M20 15v4a1 1 0 0 1-1 1h-4 M9 20H5a1 1 0 0 1-1-1v-4"/>
                         </ToggleButton>
+                        <!-- Look up: the plaice's eyes from the opening animation (the same drawing, cut from lost-eyes.png); they
+                             blink as they do there when pointed at, clicked, or when Look up opens (also from its shortcut) -->
+                        <Button x:Name="LookUpButton" Style="{StaticResource IconButton}" Width="40" Height="40" ToolTip="Look up" local:Hint.Tip="lookup"
+                                Click="LookUpButton_Click" MouseEnter="LookUpButton_MouseEnter">
+                            <Image Source="pack://application:,,,/Assets/toolbar-eyes.png" Width="27" Height="16" Stretch="Fill"
+                                   RenderOptions.BitmapScalingMode="HighQuality" RenderTransformOrigin="0.5,0.488">
+                                <Image.RenderTransform>
+                                    <ScaleTransform x:Name="LookUpEyesBlink"/>
+                                </Image.RenderTransform>
+                            </Image>
+                        </Button>
                         <!-- everything that acts on a document: folded away on the home page -->
                         <StackPanel x:Name="ToolbarRest" Orientation="Horizontal" ClipToBounds="True">
                         <Rectangle Width="1" Height="24" Fill="{DynamicResource B.Hair}" Margin="6,0"/>
-                        <RadioButton x:Name="ToolSelect" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Select" Checked="Tool_Checked" ToolTip="Select text" IsChecked="True">
-                            <local:IconView Data="M6 4l12 7-5.5 1.5L10 18z"/>
-                        </RadioButton>
-                        <RadioButton x:Name="ToolHighlight" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Highlight" Checked="Tool_Checked" ToolTip="Highlight (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
-                            <StackPanel>
-                                <local:IconView Data="M15 4l5 5-8.5 8.5H7v-4.5z M7 13l4 4"/>
-                                <Rectangle x:Name="HighlightSwatch" Width="16" Height="3" RadiusX="1.5" RadiusY="1.5" Fill="#FFD60A" Margin="0,2,0,0"/>
-                            </StackPanel>
-                        </RadioButton>
-                        <RadioButton x:Name="ToolUnderline" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Underline" Checked="Tool_Checked" ToolTip="Underline (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
-                            <local:IconView Data="M7 4v6a5 5 0 0 0 10 0V4 M5 20h14"/>
-                        </RadioButton>
-                        <RadioButton x:Name="ToolStrike" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Strike" Checked="Tool_Checked" ToolTip="Strikethrough (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
-                            <local:IconView Data="M16 6.5C15.3 5 13.9 4 12 4c-2.5 0-4 1.4-4 3.2 0 1.3.8 2.2 2.4 2.8 M4 12h16 M8 17.2C8.7 19 10.2 20 12.3 20c2.6 0 4.2-1.4 4.2-3.3 0-.9-.3-1.6-1-2.2"/>
-                        </RadioButton>
-                        <RadioButton x:Name="ToolPen" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Pen" Checked="Tool_Checked" ToolTip="Freehand pen (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
-                            <local:IconView Data="M3 17c3-4 5-1 7-4s2-7 5-7 3 4 1 7-5 6-2 8 5-1 6-2"/>
-                        </RadioButton>
-                        <RadioButton x:Name="ToolNote" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Note" Checked="Tool_Checked" ToolTip="Note (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
-                            <local:IconView Data="M5 4h14v11l-5 5H5z M14 20v-5h5"/>
-                        </RadioButton>
-                        <RadioButton x:Name="ToolText" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Text" Checked="Tool_Checked" ToolTip="Text box (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
-                            <local:IconView Data="M6.5 4h11A2.5 2.5 0 0 1 20 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-11A2.5 2.5 0 0 1 6.5 4z M9 9h6 M12 9v7"/>
-                        </RadioButton>
-                        <Rectangle Width="1" Height="24" Fill="{DynamicResource B.Hair}" Margin="6,0"/>
+                        <!-- the annotation tools (Settings can hide them: they're also in the right-click menu) -->
+                        <StackPanel x:Name="ToolGroup" Orientation="Horizontal">
+                            <RadioButton x:Name="ToolSelect" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Select" Checked="Tool_Checked" ToolTip="Select text" IsChecked="True">
+                                <local:IconView Data="M6 4l12 7-5.5 1.5L10 18z"/>
+                            </RadioButton>
+                            <RadioButton x:Name="ToolHighlight" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Highlight" Checked="Tool_Checked" ToolTip="Highlight (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
+                                <StackPanel>
+                                    <local:IconView Data="M15 4l5 5-8.5 8.5H7v-4.5z M7 13l4 4"/>
+                                    <Rectangle x:Name="HighlightSwatch" Width="16" Height="3" RadiusX="1.5" RadiusY="1.5" Fill="#FFD60A" Margin="0,2,0,0"/>
+                                </StackPanel>
+                            </RadioButton>
+                            <RadioButton x:Name="ToolUnderline" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Underline" Checked="Tool_Checked" ToolTip="Underline (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
+                                <local:IconView Data="M7 4v6a5 5 0 0 0 10 0V4 M5 20h14"/>
+                            </RadioButton>
+                            <RadioButton x:Name="ToolStrike" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Strike" Checked="Tool_Checked" ToolTip="Strikethrough (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
+                                <local:IconView Data="M16 6.5C15.3 5 13.9 4 12 4c-2.5 0-4 1.4-4 3.2 0 1.3.8 2.2 2.4 2.8 M4 12h16 M8 17.2C8.7 19 10.2 20 12.3 20c2.6 0 4.2-1.4 4.2-3.3 0-.9-.3-1.6-1-2.2"/>
+                            </RadioButton>
+                            <RadioButton x:Name="ToolPen" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Pen" Checked="Tool_Checked" ToolTip="Freehand pen (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
+                                <local:IconView Data="M3 17c3-4 5-1 7-4s2-7 5-7 3 4 1 7-5 6-2 8 5-1 6-2"/>
+                            </RadioButton>
+                            <RadioButton x:Name="ToolNote" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Note" Checked="Tool_Checked" ToolTip="Note (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
+                                <local:IconView Data="M5 4h14v11l-5 5H5z M14 20v-5h5"/>
+                            </RadioButton>
+                            <RadioButton x:Name="ToolText" GroupName="tool" Style="{StaticResource ToolToggle}" Tag="Text" Checked="Tool_Checked" ToolTip="Text box (right-click for colour)" MouseRightButtonUp="Tool_RightClick">
+                                <local:IconView Data="M6.5 4h11A2.5 2.5 0 0 1 20 6.5v11a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 17.5v-11A2.5 2.5 0 0 1 6.5 4z M9 9h6 M12 9v7"/>
+                            </RadioButton>
+                        </StackPanel>
+                        <Rectangle x:Name="ToolGroupSep" Width="1" Height="24" Fill="{DynamicResource B.Hair}" Margin="6,0"/>
                         <Button Style="{StaticResource IconButton}" Width="40" Height="40" ToolTip="Undo" local:Hint.Tip="undo" Click="Undo_Click">
                             <local:IconView Data="M9 5L4 10l5 5 M4 10h10.5a5 5 0 0 1 0 10H12"/>
                         </Button>
@@ -307,13 +374,14 @@
                                  FontSize="12.5" Text="1" KeyDown="PageBox_KeyDown" GotKeyboardFocus="PageBox_GotFocus"/>
                         <TextBlock x:Name="PageCountText" Text="/ 1" FontSize="12.5" VerticalAlignment="Center" Margin="6,0,4,0" Foreground="{DynamicResource B.Text2}"/>
                         <!-- filled while the page in view is bookmarked; click to bookmark it or remove the bookmark -->
-                        <ToggleButton x:Name="PageBookmarkToggle" Style="{StaticResource IconToggle}" Width="36" Height="40" Margin="0,0,2,0" ToolTip="Bookmark this page" Click="BookmarkToggle_Click">
+                        <ToggleButton x:Name="PageBookmarkToggle" Style="{StaticResource IconToggle}" Width="36" Height="40" Margin="0,0,2,0" ToolTip="Bookmark this page" Click="ToolbarBookmark_Click">
                             <local:IconView x:Name="PageBookmarkIcon" Data="M7 4h10v16l-5-4-5 4z"/>
                         </ToggleButton>
                         </StackPanel>
                     </StackPanel>
                     </Grid>
                 </Border>
+                </Grid>
 
                 <!-- tool colour picker -->
                 <Popup x:Name="ColorPopup" Placement="Top" StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
@@ -350,8 +418,21 @@
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
-                        <ToggleButton x:Name="LeftPinToggle" Grid.Column="1" Style="{StaticResource IconToggle}" Width="30" Height="30" Margin="6,0,0,0"
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
+                        </Grid.RowDefinitions>
+                        <!-- split view: whose chapters, bookmarks and markup these are -->
+                        <TextBlock x:Name="PanelFileName" Grid.Row="1" Grid.ColumnSpan="3" Margin="4,8,0,0" FontSize="11.5"
+                                   Foreground="{DynamicResource B.Muted}" TextTrimming="CharacterEllipsis" Visibility="Collapsed"/>
+                        <!-- search (Ctrl+F): it opens here, in place of these tabs -->
+                        <Button x:Name="SearchButton" Grid.Column="1" Style="{StaticResource IconButton}" Width="30" Height="30" Margin="6,0,0,0"
+                                ToolTip="Search" local:Hint.Tip="search" Click="SearchButton_Click">
+                            <local:IconView Data="M17.5 11a6.5 6.5 0 1 1-13 0a6.5 6.5 0 1 1 13 0z M16 16l4.5 4.5" Width="16" Height="16"/>
+                        </Button>
+                        <ToggleButton x:Name="LeftPinToggle" Grid.Column="2" Style="{StaticResource IconToggle}" Width="30" Height="30" Margin="2,0,0,0"
                                       ToolTip="Pin side panel" Click="LeftToggle_Click">
                             <local:IconView Data="M9 4h6l-1 6 3 3H7l3-3z M12 13v7" Width="16" Height="16"/>
                         </ToggleButton>
@@ -519,8 +600,24 @@
                     </Button>
                     <TextBlock DockPanel.Dock="Top" Text="OPEN TABS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource B.Muted}" Margin="10,16,0,6"/>
                     <ItemsControl x:Name="TabsList" DockPanel.Dock="Top">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
+                        <ItemsControl.Resources>
+                            <!-- one side of a split pair (the two files shown side by side share a row) -->
+                            <DataTemplate x:Key="TabHalf" DataType="{x:Type local:TabRow}">
+                                <Button Style="{StaticResource RowButton}" Click="TabRow_Click" Padding="8,7" Background="{Binding Background}">
+                                    <DockPanel>
+                                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="20" Height="20" Click="TabClose_Click" ToolTip="Close tab" local:Hint.Tip="closetab">
+                                            <local:IconView Data="M7 7l10 10 M17 7L7 17" Width="10" Height="10"/>
+                                        </Button>
+                                        <local:IconView DockPanel.Dock="Left" Data="M7 3h7l5 5v13H7z M14 3v5h5" Width="14" Height="14" Margin="0,0,6,0" IconBrush="{Binding IconBrush}"/>
+                                        <StackPanel>
+                                            <TextBlock Text="{Binding Tab.Name}" TextTrimming="CharacterEllipsis" FontWeight="{Binding Weight}"/>
+                                            <TextBlock Text="{Binding Tab.Meta}" FontSize="11.5" Foreground="{DynamicResource B.Muted}" TextTrimming="CharacterEllipsis"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                </Button>
+                            </DataTemplate>
+                            <!-- a file of its own -->
+                            <DataTemplate DataType="{x:Type local:TabRow}">
                                 <Button Style="{StaticResource RowButton}" Click="TabRow_Click" Margin="0,0,0,2" Background="{Binding Background}">
                                     <DockPanel>
                                         <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="24" Height="24" Click="TabClose_Click" ToolTip="Close tab" local:Hint.Tip="closetab">
@@ -534,7 +631,22 @@
                                     </DockPanel>
                                 </Button>
                             </DataTemplate>
-                        </ItemsControl.ItemTemplate>
+                            <!-- a split pair: left file, right file -->
+                            <DataTemplate DataType="{x:Type local:PairRow}">
+                                <Border Background="{Binding Background}" CornerRadius="9" Margin="0,0,0,2">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <ContentPresenter Grid.Column="0" Content="{Binding Left}" ContentTemplate="{StaticResource TabHalf}"/>
+                                        <Rectangle Grid.Column="1" Width="1" Margin="1,9" Fill="{DynamicResource B.Hair}"/>
+                                        <ContentPresenter Grid.Column="2" Content="{Binding Right}" ContentTemplate="{StaticResource TabHalf}"/>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.Resources>
                     </ItemsControl>
                     <TextBlock DockPanel.Dock="Top" Text="RECENT" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource B.Muted}" Margin="10,16,0,6"/>
                     <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -572,5 +684,8 @@
                 </Border>
             </Grid>
         </Grid>
+
+        <!-- a tab being dragged floats here, above everything -->
+        <Canvas x:Name="DragLayer" Grid.RowSpan="2" IsHitTestVisible="False" Panel.ZIndex="1000"/>
     </Grid>
 </Window>

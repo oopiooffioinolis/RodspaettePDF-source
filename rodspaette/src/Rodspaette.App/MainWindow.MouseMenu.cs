@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -138,12 +139,31 @@ public partial class MainWindow
     private void SettingsButton_Click(object sender, RoutedEventArgs e)
     {
         SettingsRestoreSwitch.IsChecked = _s.RestoreSession;
+        SettingsToolsSwitch.IsChecked = _s.ToolbarTools;
         SettingsGlassSwitch.IsChecked = _s.ToolbarTransparency;
         SettingsUndockSwitch.IsChecked = _s.LookUpUndocked;
         SettingsVersion.Text = "Version " + AppInfo.Version;
         SettingsUpdateItem.IsEnabled = !_updating;
         SettingsUpdateText.Text = _updating ? "Updating…" : "Update app";
+        ShowUpdateReady();
         SettingsMenu.IsOpen = !SettingsMenu.IsOpen;
+        if (SettingsMenu.IsOpen) _ = CheckForUpdate();
+    }
+
+    private string? _readyVersion;
+
+    /// <summary>A newer version in the source folder shows as a green "New" beside Update app.</summary>
+    private async Task CheckForUpdate()
+    {
+        _readyVersion = await Task.Run(() => Updater.NewerSourceVersion(_s));
+        ShowUpdateReady();
+    }
+
+    private void ShowUpdateReady()
+    {
+        bool ready = _readyVersion != null && !_updating;
+        SettingsUpdateNew.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        SettingsUpdateItem.ToolTip = ready ? $"Version {_readyVersion} is ready to install" : null;
     }
 
     private void MouseMenuSettings_Click(object sender, RoutedEventArgs e)

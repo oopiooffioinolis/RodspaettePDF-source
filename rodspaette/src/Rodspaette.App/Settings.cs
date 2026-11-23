@@ -24,6 +24,7 @@ public sealed class AppSettings
     public bool RestoreSession { get; set; } = true;   // open where I left off
     public List<string> SessionFiles { get; set; } = new();
     public string? SessionActive { get; set; }   // up, right, down, left; null = defaults
+    public List<string[]> SessionPairs { get; set; } = new();   // files open side by side (left, right)
     public List<RecentFile> Recent { get; set; } = new();
     public double WinLeft { get; set; } = double.NaN;
     public double WinTop { get; set; } = double.NaN;
@@ -41,6 +42,9 @@ public sealed class AppSettings
     public int LayoutVersion { get; set; } = 2;
     public double ToolbarX { get; set; }
     public double ToolbarY { get; set; }
+    public string ToolbarEdge { get; set; } = "bottom";   // the edge the tool bar is docked to: bottom, top, left or right (left and right: upright)
+    public int ToolbarHalf { get; set; }                     // split view: 0 the whole reading area, 1 the left half, 2 the right half
+    public bool ToolbarTools { get; set; } = true;           // the annotation tools in the tool bar (they're also in the right-click menu)
     public string LeftView { get; set; } = "contents";
     public bool AskedLastActiveClick { get; set; }
     public Dictionary<string, string> ToolColors { get; set; } = new()

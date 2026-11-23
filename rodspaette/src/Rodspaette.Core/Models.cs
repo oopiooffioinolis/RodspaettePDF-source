@@ -73,6 +73,9 @@ public sealed class OutlineItem
     public double? PdfTop { get; set; }
     public string? Uri { get; set; }
     public bool IsOpen { get; set; }
+    /// <summary>The outline item's object in the file it was read from (-1: not read from a file). Lets the outline be
+    /// written back without losing what the app doesn't model, such as a link it can't follow.</summary>
+    public int SourceObj { get; set; } = -1;
     public List<OutlineItem> Children { get; } = new();
     public int Depth { get; set; }
 }

@@ -519,7 +519,7 @@ public static class OutlineWriter
         if (bookmarks.Count > 0)
         {
             var folder = new OutlineItem { Title = BookmarksFolderTitle, IsOpen = true };
-            foreach (var b in bookmarks) folder.Children.Add(new OutlineItem { Title = b.Title, PageIndex = b.PageIndex, PdfTop = b.PdfTop });
+            foreach (var b in bookmarks) folder.Children.Add(new OutlineItem { Title = b.Title, PageIndex = b.PageIndex, PdfTop = b.PdfTop, SourceObj = b.SourceObj });
             all.Add(folder);
         }
         return all;
@@ -582,6 +582,13 @@ public static class OutlineWriter
                         d["Last"] = new PRef(nums[it.Children[^1]], 0);
                         d["Count"] = new PNum(it.IsOpen ? Visible(it) : -it.Children.Count);
                     }
+                    // what the app doesn't model is copied from the item's own dictionary: its colour and style, and a
+                    // link the app can't follow (before 3.01 such links were dropped: chapters stopped working)
+                    var source = it.SourceObj >= 0 ? parser.Resolve(new PRef(it.SourceObj, 0)) as PDict : null;
+                    if (source != null && !(parser.Resolve(source["Title"]) is PStr st && OutlineLinks.SameTitle(PageNumbering.DecodeText(st.Bytes), it.Title)))
+                        source = null;   // not the item it was read from
+                    if (source?["C"] is { } colour) d["C"] = colour;
+                    if (source?["F"] is { } style) d["F"] = style;
                     if (it.PageIndex >= 0 && it.PageIndex < pages.Count)
                     {
                         var dest = new PArray();
@@ -602,6 +609,11 @@ public static class OutlineWriter
                         a["S"] = new PName("URI");
                         a["URI"] = new PStr(Encoding.ASCII.GetBytes(it.Uri));
                         d["A"] = a;
+                    }
+                    else if (source != null)
+                    {
+                        if (source["Dest"] is { } rawDest) d["Dest"] = rawDest;
+                        else if (source["A"] is { } rawAction) d["A"] = rawAction;
                     }
                     var sb = new StringBuilder();
                     PdfSerializer.Write(sb, d);

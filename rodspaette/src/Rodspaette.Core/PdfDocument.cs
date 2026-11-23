@@ -263,11 +263,17 @@ public sealed unsafe class PdfDocument : IDisposable
 
     // ------------------------------------------------------------------ outline
 
+    /// <summary>Links an older Rødspætte had dropped from this file's outline, found again in its earlier revisions
+    /// by the last <see cref="GetOutline"/> (the outline should be written back).</summary>
+    public int RecoveredLinks { get; private set; }
+
     public List<OutlineItem> GetOutline()
     {
         var result = new List<OutlineItem>();
         int total = 0;
         ReadOutline(IntPtr.Zero, result, 0, ref total);
+        // what PDFium can't follow (and links lost to an older Rødspætte), read with the app's own parser
+        RecoveredLinks = OutlineLinks.Fill(result, _data);
         return result;
     }
 

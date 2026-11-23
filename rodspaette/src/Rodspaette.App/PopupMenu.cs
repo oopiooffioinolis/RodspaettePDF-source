@@ -141,9 +141,35 @@ public sealed class PopupMenu
         if (_rows.Children.Count == 0) return;
         Current?.Close();
         Current = this;
+        target = OnMouseMonitor(target);
         _scroll.MaxHeight = ScreenRoom(target);
         _popup.PlacementTarget = target;
         _popup.IsOpen = true;
+    }
+
+    /// <summary>
+    /// WPF builds a popup's window on the monitor nearest its placement target's top-left corner, at that monitor's scale,
+    /// and only then moves it to the mouse. A page scrolled partly out of view has that corner above the screen, where the
+    /// nearest monitor can be another one: with a second screen at 100% next to a 150% one, the menu on the right side of
+    /// split view came out at 100% (3.05). So the menu hangs from the nearest element around the target whose corner is on
+    /// the mouse's monitor (the page's pane, say).
+    /// </summary>
+    private static UIElement OnMouseMonitor(UIElement target)
+    {
+        try
+        {
+            if (!Win32.GetCursorPos(out var cursor)) return target;
+            var mouse = Win32.MonitorFromPoint(cursor, Win32.MONITOR_DEFAULTTONEAREST);
+            for (DependencyObject? d = target; d != null; d = VisualTreeHelper.GetParent(d))
+            {
+                if (d is not UIElement el || PresentationSource.FromVisual(el) == null) continue;
+                var corner = el.PointToScreen(new Point(0, 0));   // device pixels, as the monitor functions want
+                var pt = new Win32.POINT { X = (int)Math.Round(corner.X), Y = (int)Math.Round(corner.Y) };
+                if (Win32.MonitorFromPoint(pt, Win32.MONITOR_DEFAULTTONEAREST) == mouse) return el;
+            }
+        }
+        catch { }
+        return target;
     }
 
     public void Close() => _popup.IsOpen = false;

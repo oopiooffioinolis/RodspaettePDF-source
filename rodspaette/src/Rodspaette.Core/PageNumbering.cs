@@ -341,11 +341,20 @@ public static class PageNumbering
         return IncrementalUpdate.Append(pdf, parser, rootRef, objects, next);
     }
 
-    /// <summary>A PDF text string: UTF-16 or UTF-8 with a byte-order mark, otherwise PDFDocEncoding (close to Latin-1).</summary>
+    /// <summary>A PDF text string: UTF-16 or UTF-8 with a byte-order mark, otherwise PDFDocEncoding (Latin-1, but for
+    /// the bytes 18-1F and 80-A0: accents, dashes, quotes and the like; 84 is an em dash, say).</summary>
     public static string DecodeText(byte[] b)
     {
         if (b.Length >= 2 && b[0] == 0xFE && b[1] == 0xFF) return Encoding.BigEndianUnicode.GetString(b, 2, b.Length - 2);
         if (b.Length >= 3 && b[0] == 0xEF && b[1] == 0xBB && b[2] == 0xBF) return Encoding.UTF8.GetString(b, 3, b.Length - 3);
-        return Encoding.Latin1.GetString(b);
+        var sb = new StringBuilder(b.Length);
+        foreach (byte c in b)
+            sb.Append(c is >= 0x18 and <= 0x1F ? PdfDocLow[c - 0x18] : c is >= 0x80 and <= 0xA0 ? PdfDocHigh[c - 0x80] : (char)c);
+        return sb.ToString();
     }
+
+    private const string PdfDocLow = "\u02D8\u02C7\u02C6\u02D9\u02DD\u02DB\u02DA\u02DC";
+    private const string PdfDocHigh =
+        "\u2022\u2020\u2021\u2026\u2014\u2013\u0192\u2044\u2039\u203A\u2212\u2030\u201E\u201C\u201D\u2018" +
+        "\u2019\u201A\u2122\uFB01\uFB02\u0141\u0152\u0160\u0178\u017D\u0131\u0142\u0153\u0161\u017E\uFFFD\u20AC";
 }

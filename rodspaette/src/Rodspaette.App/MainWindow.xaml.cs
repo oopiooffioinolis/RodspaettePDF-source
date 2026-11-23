@@ -103,11 +103,25 @@ public sealed class HitRow : RowBase
 public sealed class TabRow
 {
     public required DocumentTab Tab { get; init; }
-    /// <summary>Being dragged to a new place in the list.</summary>
+    /// <summary>Lifted off the list and being dragged to a new place.</summary>
     public bool Dragged { get; init; }
-    public Brush Background => Dragged ? Theme.GetBrush("AccentSoft") : Tab.IsActive ? Theme.GetBrush("Hover") : Brushes.Transparent;
+    /// <summary>One side of a pair's row (the pair's row has the background).</summary>
+    public bool InPair { get; init; }
+    /// <summary>The lifted row is solid, so what it passes over doesn't show through.</summary>
+    public Brush Background => Dragged ? Theme.Solid("AccentSoft", "Card") : InPair ? Brushes.Transparent : Tab.IsActive ? Theme.GetBrush("Hover") : Brushes.Transparent;
     public FontWeight Weight => Tab.IsActive ? FontWeights.SemiBold : FontWeights.Normal;
     public Brush IconBrush => Tab.IsActive ? Theme.GetBrush("Accent") : Theme.GetBrush("Muted");
+}
+
+/// <summary>A row of the tabs list holding two files shown side by side (split view).</summary>
+public sealed class PairRow
+{
+    public required SplitPair Pair { get; init; }
+    public required TabRow Left { get; init; }
+    public required TabRow Right { get; init; }
+    /// <summary>The pair is on screen.</summary>
+    public bool Shown { get; init; }
+    public Brush Background => Shown ? Theme.GetBrush("Hover") : Brushes.Transparent;
 }
 
 public sealed class RecentRow
@@ -231,7 +245,10 @@ public partial class MainWindow : Window
         PreviewKeyDown += OnPreviewKeyDown;
         PreviewMouseDown += (_, e) =>
         {
-            if (_lookUp?.IsOpen != true || _lookUp.IsMouseOver || (_lookUp.IsDocked && Toolbar.IsMouseOver)) return;
+            ActivatePaneUnderMouse(e);
+            ActivateToolbarSide(e);
+            // (the eyes button opens and closes Look up itself)
+            if (_lookUp?.IsOpen != true || _lookUp.IsMouseOver || (_lookUp.IsDocked && Toolbar.IsMouseOver) || LookUpButton.IsMouseOver) return;
             _lookUp.Close();
             if (e.ChangedButton != MouseButton.Right) e.Handled = true;
         };
@@ -282,10 +299,10 @@ public partial class MainWindow : Window
         else if (msg == WM_MOUSEHWHEEL)
         {
             // WPF ignores sideways wheel messages (touchpad two-finger swipe, tilt wheel): pass them to the page view
-            if (_active != null && _active.Viewer.IsMouseOver)
+            if (!_home && ShownViewers().FirstOrDefault(sv => sv.IsMouseOver) is { } under)
             {
                 int delta = unchecked((short)((wParam.ToInt64() >> 16) & 0xFFFF));
-                _active.Viewer.HorizontalWheel(delta);
+                under.HorizontalWheel(delta);
                 handled = true;
                 return new IntPtr(1);   // some touchpad drivers stop sending sideways scrolls unless this is non-zero
             }
@@ -303,9 +320,16 @@ public partial class MainWindow : Window
         _net.Changed += () => OfflineIndicator.Visibility = _net.IsOnline ? Visibility.Collapsed : Visibility.Visible;
         _net.Start(Dispatcher);
         OfflineIndicator.Visibility = _net.IsOnline ? Visibility.Collapsed : Visibility.Visible;
-        // put the toolbar where it was left, and keep it inside the reading area when the window changes size
+        // the edge the tool bar was docked to (and, with "Open where I left off", its spot along it); it stays inside the
+        // reading area when the window changes size
+        RestoreToolbarPlace();
         if (_s.RestoreSession) Dispatcher.InvokeAsync(() => SetToolbarOffset(_s.ToolbarX, _s.ToolbarY), DispatcherPriority.Loaded);
-        ViewerHost.SizeChanged += (_, _) => { if (!_tbDrag) SetToolbarOffset(ToolbarShift.X, ToolbarShift.Y); _lookUp?.Reposition(); };
+        ViewerHost.SizeChanged += (_, _) =>
+        {
+            SyncWideLength(TimeSpan.Zero);
+            if (!_tbDrag) SetToolbarOffset(ToolbarShift.X, ToolbarShift.Y);
+            _lookUp?.Reposition();
+        };
         Toolbar.MouseEnter += (_, _) => UpdateToolbarGlass();
         Toolbar.MouseLeave += (_, _) => { _typing.MouseLeft(); UpdateToolbarGlass(); };
         UpdateToolbarGlass();
@@ -365,7 +389,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>At launch: the files open last time (if "Open where I left off" is on), then any files passed in.</summary>
-    public void OpenAtStartup(IEnumerable<string> paths)
+    public async void OpenAtStartup(IEnumerable<string> paths)
     {
         var list = new List<string>();
         if (_s.RestoreSession)
@@ -378,7 +402,8 @@ public partial class MainWindow : Window
         // a file named on the command line goes in front even if it was also open last time
         var front = paths.LastOrDefault(File.Exists);
         if (front != null) { open.RemoveAll(f => string.Equals(f, front, StringComparison.OrdinalIgnoreCase)); open.Add(front); }
-        if (open.Count > 0) OpenFiles(open);
+        if (open.Count > 0) await OpenFilesAsync(open);
+        if (_s.RestoreSession) RestorePairs();
     }
 
     public bool RestoreSession
@@ -387,7 +412,9 @@ public partial class MainWindow : Window
         set { _s.RestoreSession = value; _s.Save(); }
     }
 
-    public async void OpenFiles(IEnumerable<string> paths)
+    public async void OpenFiles(IEnumerable<string> paths) => await OpenFilesAsync(paths);
+
+    private async Task OpenFilesAsync(IEnumerable<string> paths)
     {
         foreach (var p in paths) await OpenFile(p);
     }
@@ -440,6 +467,12 @@ public partial class MainWindow : Window
         catch { labels = null; }
 
         var tab = new DocumentTab(doc, path, _s) { Chapters = chapters, Bookmarks = bookmarks };
+        if (doc.RecoveredLinks > 0)
+        {
+            // links an older Rødspætte dropped when it saved bookmarks: back in the outline, and in the file at the next save
+            tab.OutlinePending = true;
+            ShowToast($"Restored {doc.RecoveredLinks} chapter links that an earlier version lost. Save (Ctrl+S) to put them back in the file.");
+        }
         tab.LoadedLabels(labels);
         if (CountOutline(chapters) <= 80) MarkAllExpanded(chapters);
         else foreach (var c in chapters) if (c.IsOpen) _expanded.Add(c);
@@ -447,7 +480,7 @@ public partial class MainWindow : Window
         var v = tab.Viewer;
         v.Tool = _tool;
         v.PageChanged += p => OnPageChanged(tab, p);
-        v.ZoomChanged += () => { if (tab == _active) UpdateZoomLabel(); };
+        v.ZoomChanged += () => { if (tab == ToolbarTab) UpdateZoomLabel(); };
         v.Edited += p => OnEdited(tab, p);
         v.Hint += ShowToast;
         v.MenuExtras += AddMenuExtras;
@@ -490,22 +523,31 @@ public partial class MainWindow : Window
     }
 
     // ============================================================= tabs
-    private void Activate(DocumentTab tab)
+    /// <summary>Makes <paramref name="tab"/> the file the tool bar, the side panel and the keys work on, and puts it
+    /// on screen: on its own, or beside the other file of its pair (split view). <paramref name="focus"/>: the page gets
+    /// the keyboard (not when a press on the tool bar, which may be going to its page box, made that side the active one).</summary>
+    private void Activate(DocumentTab tab, bool focus = true)
     {
         LeaveHome();
-        if (_active == tab) { tab.Viewer.FocusView(); return; }
+        var pair = PairOf(tab);
+        // (a pair is on screen when both its files are: dropping a file on one side keeps the pair but changes a file)
+        bool onScreen = pair != null
+            ? _split == pair && DocArea.Children.Contains(pair.Left.Viewer) && DocArea.Children.Contains(pair.Right.Viewer)
+            : _split == null && DocArea.Children.Contains(tab.Viewer);
+        if (_active == tab && onScreen) { if (focus) tab.Viewer.FocusView(); return; }
         if (_active != null)
         {
             _active.IsActive = false;
-            _active.Viewer.CancelEditor();
-            ViewerHost.Children.Remove(_active.Viewer);
+            // (a file leaving the screen drops an open text box in ShowView; one staying on screen, as the other
+            // side of a split, keeps it: it saves itself as the focus leaves it)
             _s.Touch(_active.FilePath, _active.CurrentPage);
         }
+        if (!onScreen) ShowView(tab);
         _active = tab;
         _recentTabs.Remove(tab);
         _recentTabs.Insert(0, tab);
         tab.IsActive = true;
-        ViewerHost.Children.Insert(0, tab.Viewer);
+        UpdatePaneMark();
         EmptyState.Visibility = Visibility.Collapsed;
         tab.Viewer.Tool = _tool;
         if (_searchMode) CloseSearch();
@@ -516,13 +558,16 @@ public partial class MainWindow : Window
         if (_leftView == "markup") LoadMarkup();
         RefreshTabs();
         _taskbar.SetActive(tab);
-        Dispatcher.InvokeAsync(() => tab.Viewer.FocusView(), DispatcherPriority.Input);
+        if (focus) Dispatcher.InvokeAsync(() => tab.Viewer.FocusView(), DispatcherPriority.Input);
     }
 
     private void ShowEmpty()
     {
         _active = null;
+        _split = null;
         _home = false;
+        DocArea.Visibility = Visibility.Visible;
+        LayoutPanes();
         HomeBackButton.Visibility = Visibility.Collapsed;
         EmptyState.Visibility = Visibility.Visible;
         _outlineRows.Clear();
@@ -533,84 +578,22 @@ public partial class MainWindow : Window
         UpdateDocChrome();
     }
 
+    /// <summary>Rebuilds the tabs list. While a tab is being dragged (or landing) the rows stay as they are (the drag
+    /// rebuilds them when it ends), unless a tab came or went meanwhile: then the drag is dropped where it is.</summary>
     private void RefreshTabs()
     {
-        TabsList.ItemsSource = _tabs.Select(t => new TabRow { Tab = t, Dragged = t == _dragTab && _tabDragging }).ToList();
-    }
-
-    // ---------------------------------------------------- drag a tab up or down the list to reorder the tabs
-    private DocumentTab? _dragTab;
-    private Point _dragStart;
-    private bool _tabDragging;
-
-    private void InitTabDrag()
-    {
-        TabsList.PreviewMouseLeftButtonDown += (_, e) =>
+        if (_drag != null)
         {
-            _dragTab = RowAt(e.OriginalSource as DependencyObject)?.Tab;
-            _dragStart = e.GetPosition(TabsList);
-            _tabDragging = false;
-        };
-        TabsList.PreviewMouseMove += (_, e) =>
-        {
-            if (_dragTab == null) return;
-            if (e.LeftButton != MouseButtonState.Pressed) { _dragTab = null; return; }
-            var p = e.GetPosition(TabsList);
-            if (!_tabDragging)
-            {
-                if (Math.Abs(p.Y - _dragStart.Y) < 6 || _tabs.Count < 2) return;
-                _tabDragging = true;
-                TabsList.CaptureMouse();   // takes the press from the row, so letting go doesn't open or close a tab
-                Mouse.OverrideCursor = Cursors.SizeNS;
-                RefreshTabs();
-            }
-            MoveDraggedTab(p.Y);
-            e.Handled = true;
-        };
-        TabsList.PreviewMouseLeftButtonUp += (_, e) =>
-        {
-            if (_tabDragging) { e.Handled = true; TabsList.ReleaseMouseCapture(); }
-            else _dragTab = null;
-        };
-        TabsList.LostMouseCapture += (_, _) =>
-        {
-            if (!_tabDragging) return;
-            _tabDragging = false;
-            _dragTab = null;
-            Mouse.OverrideCursor = null;
-            RefreshTabs();
-            _taskbar.Reorder(_tabs);
-        };
-    }
-
-    private static TabRow? RowAt(DependencyObject? d)
-    {
-        while (d != null)
-        {
-            if (d is FrameworkElement { DataContext: TabRow row }) return row;
-            d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d);
+            if (_tabs.Count == _drag.Order.Count && _tabs.All(_drag.Order.Contains)) return;
+            DropTabDrag();
         }
-        return null;
+        BuildTabRows();
     }
 
-    /// <summary>Puts the dragged tab where the mouse is: in the place of the row under it.</summary>
-    private void MoveDraggedTab(double y)
-    {
-        if (_dragTab == null) return;
-        int from = _tabs.IndexOf(_dragTab);
-        if (from < 0) return;
-        int to = _tabs.Count - 1;
-        for (int i = 0; i < _tabs.Count; i++)
-        {
-            if (TabsList.ItemContainerGenerator.ContainerFromIndex(i) is not FrameworkElement c) continue;
-            if (y < c.TranslatePoint(new Point(0, 0), TabsList).Y + c.ActualHeight) { to = i; break; }
-        }
-        if (to == from) return;
-        _tabs.RemoveAt(from);
-        _tabs.Insert(to, _dragTab);
-        RefreshTabs();
-        TabsList.UpdateLayout();
-    }
+    private void BuildTabRows() =>
+        TabsList.ItemsSource = TabUnits().Select(u => u is SplitPair p
+            ? (object)new PairRow { Pair = p, Shown = p == _split, Left = new TabRow { Tab = p.Left, InPair = true }, Right = new TabRow { Tab = p.Right, InPair = true } }
+            : new TabRow { Tab = (DocumentTab)u }).ToList();
 
     private void RefreshRecent()
     {
@@ -649,12 +632,22 @@ public partial class MainWindow : Window
         tab.OcrCancel.Cancel();
         _s.Touch(tab.FilePath, tab.CurrentPage);
         _taskbar.Remove(tab);
+        var pair = PairOf(tab);
+        if (pair != null) _pairs.Remove(pair);
         int idx = _tabs.IndexOf(tab);
         _tabs.Remove(tab);
         _recentTabs.Remove(tab);
-        if (_active == tab)
+        if (DocArea.Children.Contains(tab.Viewer)) tab.Viewer.CancelEditor();
+        DocArea.Children.Remove(tab.Viewer);
+        if (pair != null && _split == pair)
         {
-            ViewerHost.Children.Remove(tab.Viewer);
+            var other = pair.Other(tab);   // stays on screen, now on its own
+            if (_active == tab) { _active = null; tab.IsActive = false; }
+            ShowView(other);
+            if (_active != other) Activate(other);
+        }
+        else if (_active == tab)
+        {
             _active = null;
             if (_tabs.Count > 0) Activate(_tabs[Math.Clamp(idx, 0, _tabs.Count - 1)]);
             else ShowEmpty();
@@ -692,7 +685,7 @@ public partial class MainWindow : Window
         Title = t != null ? $"{t.Name} — Rødspætte PDF" : "Rødspætte PDF";
         EditedLabel.Visibility = t?.Dirty == true ? Visibility.Visible : Visibility.Collapsed;
         UnsavedBox.Visibility = t?.Dirty == true ? Visibility.Visible : Visibility.Collapsed;
-        ShowPageNumber(t);
+        ShowPageNumber(ToolbarTab);
         SaveButton.IsEnabled = PrintButton.IsEnabled = SearchButton.IsEnabled = t != null;
         HomeToggle.IsChecked = _home || t == null;
         UpdateToolbarCompact();
@@ -700,30 +693,33 @@ public partial class MainWindow : Window
         UpdateBookmarkState();
     }
 
-    /// <summary>The page box shows what the page is called; with page labels, its place in the file goes beside it, "(14 / 300)".</summary>
+    /// <summary>The page box shows what the page is called; with page labels, its place in the file goes beside it, "(14 / 300)"
+    /// (under it in an upright tool bar, which also keeps the box narrow).</summary>
     private void ShowPageNumber(DocumentTab? t)
     {
         if (t == null) { PageCountText.Text = "/ 0"; if (!PageBox.IsKeyboardFocused) PageBox.Text = ""; return; }
         int n = t.Doc.PageCount;
-        PageCountText.Text = t.LabelTexts != null ? $"({t.CurrentPage + 1} / {n})" : $"/ {n}";
+        bool up = ToolbarUpright;
+        PageCountText.Text = t.LabelTexts == null ? $"/ {n}" : up ? $"{t.CurrentPage + 1}\n/ {n}" : $"({t.CurrentPage + 1} / {n})";
         if (!PageBox.IsKeyboardFocused) PageBox.Text = t.LabelOf(t.CurrentPage);
         int longest = t.LabelTexts?.Max(l => l.Length) ?? n.ToString().Length;
-        PageBox.Width = Math.Clamp(18 + 8 * longest, 46, 110);
+        PageBox.Width = up ? 46 : Math.Clamp(18 + 8 * longest, 46, 110);
     }
 
+    /// <summary>The zoom of the file the tool bar works on (in split view, the half it sits over).</summary>
     private void UpdateZoomLabel()
     {
-        if (_active == null) return;
-        ZoomText.Text = $"{Math.Round(_active.Viewer.Zoom * 100)}%";
-        ZoomLabel.ToolTip = _active.Viewer.FitWidth ? "Fitting width" : "Fit width";
+        if (ToolbarTab is not { } t) return;
+        ZoomText.Text = $"{Math.Round(t.Viewer.Zoom * 100)}%";
+        ZoomLabel.ToolTip = t.Viewer.FitWidth ? "Fitting width" : "Fit width";
     }
 
     private void OnPageChanged(DocumentTab tab, int page)
     {
-        if (tab != _active) return;
-        ShowPageNumber(tab);
+        if (tab == ToolbarTab) ShowPageNumber(tab);
+        if (tab != _active && tab != ToolbarTab) return;
         UpdateBookmarkState();
-        HighlightCurrentChapter();
+        if (tab == _active) HighlightCurrentChapter();
     }
 
     private void OnEdited(DocumentTab tab, int page)
@@ -953,7 +949,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void HomeButton_Click(object sender, RoutedEventArgs e) => ResetToolbar();
     private void FullScreenToggle_Click(object sender, RoutedEventArgs e) => ToggleFullScreen(!_wantFullScreen);
 
     // one panel is pinned at a time: pinning one unpins the other (which stays reachable through its touch bar).
@@ -985,79 +980,6 @@ public partial class MainWindow : Window
         _s.LeftPanelVisible = _leftVisible;
         _s.TabsPinned = _tabsPinned;
         _s.Save();
-    }
-
-    // ---------------------------------------------------- bottom toolbar: drag anywhere, Home puts it back
-    private bool _tbDrag, _tbMoved;
-    private Point _tbStart;
-    private Vector _tbOrigin;
-
-    private void Toolbar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
-    {
-        // buttons and the page box handle their own clicks, so this only fires on the toolbar's background
-        _tbDrag = true;
-        _tbMoved = false;
-        _tbStart = e.GetPosition(ViewerHost);
-        ToolbarShift.BeginAnimation(TranslateTransform.XProperty, null);
-        ToolbarShift.BeginAnimation(TranslateTransform.YProperty, null);
-        _tbOrigin = new Vector(ToolbarShift.X, ToolbarShift.Y);
-        Toolbar.CaptureMouse();
-        e.Handled = true;
-    }
-
-    private void Toolbar_MouseMove(object sender, MouseEventArgs e)
-    {
-        if (!_tbDrag) return;
-        var d = e.GetPosition(ViewerHost) - _tbStart;
-        if (!_tbMoved && d.Length < 3) return;
-        _tbMoved = true;
-        Mouse.OverrideCursor = Cursors.SizeAll;
-        SetToolbarOffset(_tbOrigin.X + d.X, _tbOrigin.Y + d.Y);
-    }
-
-    private void Toolbar_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
-    {
-        if (!_tbDrag) return;
-        Toolbar.ReleaseMouseCapture();
-    }
-
-    private void Toolbar_LostMouseCapture(object sender, MouseEventArgs e)
-    {
-        if (!_tbDrag) return;
-        _tbDrag = false;
-        Mouse.OverrideCursor = null;
-        if (_tbMoved) { _s.ToolbarX = ToolbarShift.X; _s.ToolbarY = ToolbarShift.Y; _s.Save(); }
-        UpdateToolbarGlass();
-    }
-
-    /// <summary>Moves the toolbar from its home spot (centred at the bottom), keeping it inside the reading area.</summary>
-    private void SetToolbarOffset(double x, double y)
-    {
-        double w = ViewerHost.ActualWidth, h = ViewerHost.ActualHeight;
-        double tw = Toolbar.ActualWidth, th = Toolbar.ActualHeight;
-        if (w > 0 && tw > 0)
-        {
-            double homeLeft = (w - tw) / 2, homeTop = h - Toolbar.Margin.Bottom - th, drop = ToolbarDrop.Y;
-            x = Math.Clamp(x, -homeLeft + 4, Math.Max(-homeLeft + 4, homeLeft - 4));
-            y = Math.Clamp(y, -homeTop - drop + 4, Math.Max(-homeTop - drop + 4, Toolbar.Margin.Bottom - drop - 4));
-        }
-        ToolbarShift.X = x;
-        ToolbarShift.Y = y;
-        _lookUp?.Reposition();
-    }
-
-    private void ResetToolbar()
-    {
-        double fx = ToolbarShift.X, fy = ToolbarShift.Y;
-        ToolbarShift.X = ToolbarShift.Y = 0;
-        _s.ToolbarX = _s.ToolbarY = 0;
-        _s.Save();
-        _lookUp?.Reposition();
-        if (Math.Abs(fx) + Math.Abs(fy) < 0.5 || _lookUp?.IsDocked == true) return;
-        var dur = TimeSpan.FromSeconds(0.28);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        ToolbarShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(fx, 0, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
-        ToolbarShift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(fy, 0, dur) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
     }
 
     // ---------------------------------------------------- left-edge touch bars
@@ -1107,7 +1029,7 @@ public partial class MainWindow : Window
 
     private void TabsPanel_MouseLeave(object sender, MouseEventArgs e)
     {
-        if (!_tabsPeek || EdgeBars.IsMouseOver) return;
+        if (!_tabsPeek || EdgeBars.IsMouseOver || _drag != null) return;
         _tabsPeek = false;
         ApplyChrome();
     }
@@ -1217,22 +1139,31 @@ public partial class MainWindow : Window
         UpdateBookmarkState();
     }
 
+    /// <summary>The side panel's bookmark button shows the active file's page; the tool bar's toggle shows the page of the
+    /// file the tool bar works on (in split view, the half it sits over).</summary>
     private void UpdateBookmarkState()
     {
-        var t = _active;
-        bool on = t != null && t.Bookmarks.Any(b => b.PageIndex == t.CurrentPage);
-        AddBookmarkText.Text = t == null ? "Bookmark this page" : on ? $"Remove bookmark on page {t.LabelOf(t.CurrentPage)}" : $"Bookmark page {t.LabelOf(t.CurrentPage)}";
+        AddBookmarkText.Text = BookmarkLabel(_active);
+        var t = ToolbarTab;
+        bool on = IsBookmarked(t);
         PageBookmarkToggle.IsChecked = on;
         PageBookmarkIcon.FillData = on ? Icons.Bookmark : null;
         var key = Shortcuts.Text("bookmark") is string k ? $" ({k})" : "";
-        PageBookmarkToggle.ToolTip = (t == null ? "Bookmark this page" : on ? $"Remove bookmark on page {t.LabelOf(t.CurrentPage)}" : $"Bookmark page {t.LabelOf(t.CurrentPage)}") + key;
+        PageBookmarkToggle.ToolTip = BookmarkLabel(t) + key;
     }
 
-    private async void BookmarkToggle_Click(object sender, RoutedEventArgs e) => await ToggleBookmark();
+    private static bool IsBookmarked(DocumentTab? t) => t != null && t.Bookmarks.Any(b => b.PageIndex == t.CurrentPage);
 
-    private async Task ToggleBookmark(int? pageIndex = null)
+    private static string BookmarkLabel(DocumentTab? t) =>
+        t == null ? "Bookmark this page"
+        : IsBookmarked(t) ? $"Remove bookmark on page {t.LabelOf(t.CurrentPage)}" : $"Bookmark page {t.LabelOf(t.CurrentPage)}";
+
+    private async void BookmarkToggle_Click(object sender, RoutedEventArgs e) => await ToggleBookmark();
+    private async void ToolbarBookmark_Click(object sender, RoutedEventArgs e) => await ToggleBookmark(target: ToolbarTab);
+
+    private async Task ToggleBookmark(int? pageIndex = null, DocumentTab? target = null)
     {
-        var tab = _active;
+        var tab = target ?? _active;
         if (tab == null) return;
         int p = pageIndex is int pi && pi >= 0 && pi < tab.Doc.PageCount ? pi : tab.CurrentPage;
         var existing = tab.Bookmarks.FirstOrDefault(b => b.PageIndex == p);
@@ -1523,11 +1454,8 @@ public partial class MainWindow : Window
     {
         if (_active == null) on = false;   // with nothing open the start page is showing anyway
         _home = on;
-        if (_active != null)
-        {
-            _active.Viewer.Visibility = on ? Visibility.Hidden : Visibility.Visible;
-            if (!on) _active.Viewer.ScheduleRender();
-        }
+        DocArea.Visibility = on ? Visibility.Hidden : Visibility.Visible;
+        if (!on) foreach (var sv in ShownViewers()) sv.ScheduleRender();
         EmptyState.Visibility = on || _active == null ? Visibility.Visible : Visibility.Collapsed;
         HomeBackButton.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         HomeToggle.IsChecked = on || _active == null;
@@ -1535,51 +1463,6 @@ public partial class MainWindow : Window
         else _active?.Viewer.FocusView();
         UpdateToolbarCompact();
         _lookUp?.Reposition();
-    }
-
-    private bool _toolbarCompact;
-
-    /// <summary>
-    /// On the home page only the tool bar's first two buttons apply (back to the bottom, full screen): the rest folds away
-    /// and the bar shrinks evenly towards its centre; with a document showing again it unfolds the same way.
-    /// </summary>
-    private void UpdateToolbarCompact()
-    {
-        bool compact = _home || _active == null;
-        if (compact == _toolbarCompact) return;
-        _toolbarCompact = compact;
-        bool animate = IsLoaded && SystemParameters.ClientAreaAnimation;
-        var time = TimeSpan.FromMilliseconds(animate ? 300 : 0);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
-        ToolbarRest.IsHitTestVisible = !compact;
-        if (compact)
-        {
-            double from = ToolbarRest.ActualWidth;
-            ToolbarRest.BeginAnimation(WidthProperty, new DoubleAnimation(from, 0, time) { EasingFunction = ease });
-            ToolbarRest.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(time.TotalMilliseconds * 0.6)));
-            if (ToolbarRest.IsKeyboardFocusWithin) _active?.Viewer.FocusView();
-        }
-        else
-        {
-            // unfold to the width its buttons need now
-            double from = ToolbarRest.ActualWidth;
-            ToolbarRest.BeginAnimation(WidthProperty, null);
-            ToolbarRest.Width = double.NaN;
-            ToolbarRest.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            double to = ToolbarRest.DesiredSize.Width;
-            var grow = new DoubleAnimation(from, to, time) { EasingFunction = ease };
-            grow.Completed += (_, _) =>
-            {
-                if (_toolbarCompact) return;
-                ToolbarRest.BeginAnimation(WidthProperty, null);   // back to its natural width (the page box can grow)
-                SetToolbarOffset(ToolbarShift.X, ToolbarShift.Y);   // still inside the window at full width
-            };
-            ToolbarRest.BeginAnimation(WidthProperty, grow);
-            ToolbarRest.BeginAnimation(OpacityProperty, new DoubleAnimation(1, TimeSpan.FromMilliseconds(time.TotalMilliseconds * 0.7))
-            {
-                BeginTime = TimeSpan.FromMilliseconds(time.TotalMilliseconds * 0.3),
-            });
-        }
     }
 
     private void LeaveHome() { if (_home) SetHome(false); }
@@ -1594,11 +1477,17 @@ public partial class MainWindow : Window
         if (_lookUp != null) return _lookUp;
         _lookUp = new LookUpPanel(_s, ViewerHost, new ToolbarDock
         {
-            Outline = ToolbarOutline,
+            Outline = () => ToolbarOutline(forLookUp: true),
+            Upright = () => ToolbarUpright,
+            Area = ToolbarArea,
             RoomAbove = ToolbarRoomAbove,
             RoomBelow = ToolbarRoomBelow,
+            RoomLeft = ToolbarRoomLeft,
+            RoomRight = ToolbarRoomRight,
             Drop = ToolbarDrop,
+            DropFor = ToolbarRoomShift,
             Inset = Toolbar.BorderThickness.Top + Toolbar.Padding.Top,
+            Widen = WidenToolbar,
         });
         Panel.SetZIndex(_lookUp, 35);
         ViewerHost.Children.Add(_lookUp);
@@ -1616,6 +1505,7 @@ public partial class MainWindow : Window
     /// With no internet it shows "Connection Lost" instead.</summary>
     private async void OpenLookUp(string? text)
     {
+        BlinkEyes();   // the tool bar's eyes wake up whichever way Look up was asked for
         var mouse = Mouse.GetPosition(ViewerHost);
         if (!_net.IsOnline && !await _net.ConfirmOnlineAsync())
         {
@@ -1624,19 +1514,6 @@ public partial class MainWindow : Window
             return;
         }
         EnsureLookUp().Open(text, mouse);
-    }
-
-    /// <summary>Where the bottom tool bar is in the reading area, without any room Look up opened in it (null while hidden).
-    /// Worked out from the resting offset, so it is already right while the Home button's slide is still running.</summary>
-    private Rect? ToolbarOutline()
-    {
-        if (Toolbar.Visibility != Visibility.Visible || Toolbar.ActualWidth <= 0 || _toolbarCompact) return null;
-        double w = ViewerHost.ActualWidth, h = ViewerHost.ActualHeight;
-        double inset = Toolbar.BorderThickness.Top + Toolbar.Padding.Top;
-        double tw = Toolbar.ActualWidth, th = ToolbarButtons.ActualHeight + 2 * inset;
-        double x = (w - tw) / 2 + (double)ToolbarShift.GetAnimationBaseValue(TranslateTransform.XProperty);
-        double y = h - Toolbar.Margin.Bottom - th + (double)ToolbarShift.GetAnimationBaseValue(TranslateTransform.YProperty);
-        return new Rect(x, y, tw, th);
     }
 
     /// <summary>"Tool bar transparency": the tool bar fades a little while the mouse is elsewhere. With Look up docked
@@ -2010,29 +1887,32 @@ public partial class MainWindow : Window
 
     private static Brush BrushFrom(string hex) => (Brush)new BrushConverter().ConvertFromString(hex)!;
 
+    // the tool bar's buttons work on the file it works on (in split view, the half it sits over; pressing one also
+    // makes that half the active side, see ActivateToolbarSide)
     private async void Undo_Click(object sender, RoutedEventArgs e)
     {
-        if (_active != null && !await _active.Viewer.Undo()) ShowToast("Nothing to undo");
+        if (ToolbarTab is { } t && !await t.Viewer.Undo()) ShowToast("Nothing to undo");
     }
 
-    private void ZoomIn_Click(object sender, RoutedEventArgs e) => _active?.Viewer.ZoomIn();
-    private void ZoomOut_Click(object sender, RoutedEventArgs e) => _active?.Viewer.ZoomOut();
-    private void ZoomLabel_Click(object sender, RoutedEventArgs e) => _active?.Viewer.FitToWidth();
+    private void ZoomIn_Click(object sender, RoutedEventArgs e) => ToolbarTab?.Viewer.ZoomIn();
+    private void ZoomOut_Click(object sender, RoutedEventArgs e) => ToolbarTab?.Viewer.ZoomOut();
+    private void ZoomLabel_Click(object sender, RoutedEventArgs e) => ToolbarTab?.Viewer.FitToWidth();
 
     private void PageBox_GotFocus(object sender, KeyboardFocusChangedEventArgs e) => PageBox.SelectAll();
 
     private void PageBox_KeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && _active != null)
+        var t = ToolbarTab;
+        if (e.Key == Key.Enter && t != null)
         {
-            int p = _active.FindPage(PageBox.Text);
-            if (p >= 0) _active.Viewer.GoToPage(p);
+            int p = t.FindPage(PageBox.Text);
+            if (p >= 0) t.Viewer.GoToPage(p);
             else ShowToast($"No page \u201C{PageBox.Text.Trim()}\u201D");
-            _active.Viewer.FocusView();
-            ShowPageNumber(_active);
+            t.Viewer.FocusView();
+            ShowPageNumber(t);
             e.Handled = true;
         }
-        else if (e.Key == Key.Escape) { _active?.Viewer.FocusView(); e.Handled = true; }
+        else if (e.Key == Key.Escape) { t?.Viewer.FocusView(); e.Handled = true; }
     }
 
     // ============================================================= keyboard
@@ -2042,6 +1922,7 @@ public partial class MainWindow : Window
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
         var v = _active?.Viewer;
 
+        if (key == Key.Escape && _drag is { Landing: false }) { e.Handled = true; PutTabBack(); return; }   // mid-drag: the tab goes back
         if (_lookUp != null && _lookUp.IsOpen)
         {
             bool own = !KeyChord.IsModifier(key) && Shortcuts.Find(new KeyChord(Keyboard.Modifiers, KeyChord.Normalize(key)))?.Id == "lookup";
@@ -2213,6 +2094,7 @@ public partial class MainWindow : Window
         }
         _s.SessionFiles = _tabs.Select(t => t.FilePath).ToList();
         _s.SessionActive = _active?.FilePath;
+        _s.SessionPairs = _pairs.Select(p => new[] { p.Left.FilePath, p.Right.FilePath }).ToList();
         _s.Save();
         _taskbar.Dispose();
     }

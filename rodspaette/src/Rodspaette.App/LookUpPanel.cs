@@ -16,17 +16,35 @@ using Microsoft.Web.WebView2.Wpf;
 namespace Rodspaette.App;
 
 /// <summary>The bottom tool bar as docked Look up uses it: where its buttons are, and the room it opens above or below them.</summary>
+/// <summary>The side of the tool bar's buttons the docked page opens on.</summary>
+public enum RoomSide { Above, Below, Left, Right }
+
+/// <summary>What the docked Look up needs from the tool bar.</summary>
 public sealed class ToolbarDock
 {
-    /// <summary>The tool bar's outline without any opened room, in host coordinates; null while the tool bar is hidden.</summary>
+    /// <summary>The tool bar's outline without any opened room, at the length it has while Look up is open, in host
+    /// coordinates; null while the tool bar is hidden.</summary>
     public required Func<Rect?> Outline { get; init; }
-    /// <summary>Empty rows above and below the buttons. Their height is the room the page gets.</summary>
+    /// <summary>Upright (docked to a left or right edge): the page opens beside it rather than above or below it.</summary>
+    public required Func<bool> Upright { get; init; }
+    /// <summary>The part of the host the page keeps to, in host coordinates: in split view the half the tool bar works on,
+    /// like a screen of its own (the whole reading area while the tool bar sits across the line).</summary>
+    public required Func<Rect> Area { get; init; }
+    /// <summary>Empty rows above and below the buttons and columns left and right of them: the room the page gets.</summary>
     public required FrameworkElement RoomAbove { get; init; }
     public required FrameworkElement RoomBelow { get; init; }
-    /// <summary>Moves the tool bar down while the room below opens, so its top edge stays where it is.</summary>
+    public required FrameworkElement RoomLeft { get; init; }
+    public required FrameworkElement RoomRight { get; init; }
+    /// <summary>Moves the tool bar while a room opens, so its buttons stay where they are.</summary>
     public required TranslateTransform Drop { get; init; }
+    /// <summary>Where Drop has to be for a room this big on that side to leave the buttons where they are (it depends
+    /// on the edge the tool bar is anchored to).</summary>
+    public required Func<RoomSide, double, Vector> DropFor { get; init; }
     /// <summary>Border plus padding between the tool bar's edge and its contents.</summary>
     public double Inset { get; init; } = 6;
+    /// <summary>Called as the room opens (true) and closes (false), over that time: a short tool bar (the home page's
+    /// folded one, say) grows to a useful length while the page grows out of it, and shrinks back with it.</summary>
+    public Action<bool, TimeSpan>? Widen { get; init; }
 }
 
 /// <summary>
@@ -43,12 +61,13 @@ public sealed class LookUpPanel : Grid
 {
     /// <summary>How see-through the tool bar and this panel get with "Tool bar transparency" on.</summary>
     public const double GlassOpacity = 0.72;
-    private const double Edge = 12, MinW = 340, MinH = 300, Gap = 5, MinRoom = 220, MaxRoom = 690;
+    private const double Edge = 12, MinW = 340, MinH = 300, Gap = 5, MinRoom = 220, MaxRoom = 690, MaxRoomWide = 560;
     private const string GripIcon = "M19 12l-7 7 M19 16.5l-2.5 2.5";
     private const string GetRuntimeUrl = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
     private const string HomeUrl = "https://www.google.com/ai";
     private const string EscMessage = "rodspaette:esc";
-    private static readonly TimeSpan RiseTime = TimeSpan.FromMilliseconds(280), SinkTime = TimeSpan.FromMilliseconds(220);
+    private static readonly TimeSpan RiseTime = TimeSpan.FromMilliseconds(280), SinkTime = TimeSpan.FromMilliseconds(220),
+        FlipTime = TimeSpan.FromMilliseconds(340);
 
     /// <summary>Keys typed in the page, reported to the app: any key keeps the glass solid ("rodspaette:key", at most
     /// every 200 ms); keys with Ctrl or Alt, and F-keys, are passed on so Look up's own shortcut closes it
@@ -84,8 +103,13 @@ public sealed class LookUpPanel : Grid
     private readonly StackPanel _missing;
     private readonly FrameworkElement[] _undockedOnly;
     private readonly ScaleTransform _scale = new(1, 1);
+    private readonly TranslateTransform _slide = new();   // docked: the page sliding to the tool bar's other side
     private Look _look;
-    private bool _open, _started, _ready, _hasPage, _moving, _up;
+    private bool _open, _started, _ready, _hasPage, _moving, _flipping;
+    private RoomSide _side;   // docked: the side of the tool bar the page is on
+    private Vector _anchor;   // docked: the tool bar's shift per unit of room on that side, for the edge it was anchored to
+    private bool _revealed;   // docked: the page has faded in (after the room opened)
+    private int _flips, _restZ;
     private int _gen;
     private double _room;
     private string? _pending, _lastUrl;
@@ -258,14 +282,24 @@ public sealed class LookUpPanel : Grid
         if (_look == Look.Docked)
         {
             if (_dock.Outline() is not Rect t) { CloseNow(); return; }   // the tool bar went away (last tab closed)
-            double fits = _up ? t.Top - 4 : _host.ActualHeight - t.Bottom - 4;
-            if (fits < MinRoom) { CloseNow(); return; }
-            if (_room > fits)
+            if (Sideways(_side) != _dock.Upright()) { ModeChanged(); return; }   // the tool bar turned: open the new way
+            if (_dock.DropFor(_side, 1) != _anchor) Settle();   // docked to another edge (or sent home): set up for it
+            var a = AreaFor(t);
+            double here = Space(t, _side, a);
+            if (here < _room - 0.5)
             {
-                // the window got smaller: the room shrinks with it
-                _room = fits;
-                SetRoom(_up ? _dock.RoomAbove : _dock.RoomBelow, _room);
-                if (!_up) SetDrop(_room);
+                // no longer fits on this side: over to the other side if it fits there (or better there), else smaller
+                var other = Opposite(_side);
+                double there = Space(t, other, a);
+                if (there >= Math.Min(_room, MaxFor(other)) || (there > here && there >= MinFor(other)))
+                {
+                    Flip(t, other, Math.Min(Math.Min(_room, there), MaxFor(other)));
+                    return;
+                }
+                if (here < MinFor(_side)) { CloseNow(); return; }
+                _room = here;
+                SetRoom(_side, _room);
+                SetDrop(_dock.DropFor(_side, _room));
             }
             PlaceOverRoom(t);
         }
@@ -298,18 +332,92 @@ public sealed class LookUpPanel : Grid
         _content.Margin = card ? new Thickness(6) : new Thickness(0);
         var v = card && _s.LookUpUndocked ? Visibility.Visible : Visibility.Collapsed;
         foreach (var e in _undockedOnly) e.Visibility = v;
-        RenderTransform = card ? _scale : Transform.Identity;
+        RenderTransform = card ? _scale : _slide;
     }
 
-    /// <summary>Docked: the tool bar's top edge rises (or, near the top of the window, its bottom edge drops) to make
-    /// room, and the page fades in once it has. False if there isn't room either way.</summary>
+    private static readonly RoomSide[] Sides = { RoomSide.Above, RoomSide.Below, RoomSide.Left, RoomSide.Right };
+    private static bool Sideways(RoomSide side) => side is RoomSide.Left or RoomSide.Right;
+    private static RoomSide Opposite(RoomSide side) => side switch
+    {
+        RoomSide.Above => RoomSide.Below, RoomSide.Below => RoomSide.Above, RoomSide.Left => RoomSide.Right, _ => RoomSide.Left,
+    };
+    private static double MinFor(RoomSide side) => Sideways(side) ? MinW : MinRoom;
+    private static double MaxFor(RoomSide side) => Sideways(side) ? MaxRoomWide : MaxRoom;
+    private static DependencyProperty SizeOf(RoomSide side) => Sideways(side) ? WidthProperty : HeightProperty;
+    private FrameworkElement RoomOf(RoomSide side) => side switch
+    {
+        RoomSide.Above => _dock.RoomAbove, RoomSide.Below => _dock.RoomBelow, RoomSide.Left => _dock.RoomLeft, _ => _dock.RoomRight,
+    };
+
+    /// <summary>The space beside the tool bar's outline <paramref name="t"/> on a side, up to the edge of <paramref name="a"/>.</summary>
+    private static double Space(Rect t, RoomSide side, Rect a) => side switch
+    {
+        RoomSide.Above => t.Top - a.Top - Edge,
+        RoomSide.Below => a.Bottom - t.Bottom - Edge,
+        RoomSide.Left => t.Left - a.Left - Edge,
+        _ => a.Right - t.Right - Edge,
+    };
+
+    private Rect Whole => new(0, 0, _host.ActualWidth, _host.ActualHeight);
+
+    /// <summary>Where the page may go beside the tool bar: the part of the reading area the tool bar works on (in split
+    /// view its half, so a tool bar at the left edge of the right half opens the page to its right, not over the other
+    /// file), or the whole reading area when the page fits on neither side of the tool bar there.</summary>
+    private Rect AreaFor(Rect t)
+    {
+        var a = _dock.Area();
+        if (a.Width <= 0 || a.Height <= 0) return Whole;
+        var (one, two) = _dock.Upright() ? (RoomSide.Left, RoomSide.Right) : (RoomSide.Above, RoomSide.Below);
+        return Space(t, one, a) >= MinFor(one) || Space(t, two, a) >= MinFor(two) ? a : Whole;
+    }
+
+    /// <summary>Where the page opens: above a lying tool bar (below it near the top of the window); to the left of an
+    /// upright one, or to its right when it's too far left. Null if there isn't room.</summary>
+    private RoomSide? ChooseSide(Rect t)
+    {
+        var a = AreaFor(t);
+        if (_dock.Upright())
+        {
+            if (Space(t, RoomSide.Left, a) >= MinW) return RoomSide.Left;
+            if (Space(t, RoomSide.Right, a) >= MinW) return RoomSide.Right;
+            return null;
+        }
+        double above = Space(t, RoomSide.Above, a), below = Space(t, RoomSide.Below, a);
+        var side = above >= MinRoom + 120 || above >= below ? RoomSide.Above : RoomSide.Below;
+        return Space(t, side, a) >= MinRoom ? side : null;
+    }
+
+    /// <summary>
+    /// The tool bar is now anchored to another edge (docked elsewhere, or sent home by its Home button) while the page is
+    /// open in it. How far the tool bar has to shift to keep its buttons in place as its room opens depends on that edge,
+    /// so the room and the shift are set again at once for the side and size the page has, any slide or rise still running
+    /// is finished, and the page shows. Before 3.05 the old shift stayed, and the tool bar's buttons ended up a room's
+    /// width away from where the page expected them (beside the page, or under it).
+    /// </summary>
+    private void Settle()
+    {
+        if (_flipping) { _flipping = false; ++_flips; Panel.SetZIndex(this, _restZ); }
+        _slide.BeginAnimation(TranslateTransform.XProperty, null);
+        _slide.BeginAnimation(TranslateTransform.YProperty, null);
+        _slide.X = _slide.Y = 0;
+        foreach (var side in Sides) SetRoom(side, side == _side ? _room : 0);
+        SetDrop(_dock.DropFor(_side, _room));
+        _anchor = _dock.DropFor(_side, 1);
+        if (!_revealed) Reveal();
+    }
+
+    /// <summary>Docked: the tool bar opens a room on one side of its buttons (above, below, left or right; its buttons
+    /// stay where they are), and the page fades in once it has. False if there isn't room on any side.</summary>
     private bool Rise(Rect t, int gen)
     {
-        double above = t.Top - Edge, below = _host.ActualHeight - t.Bottom - Edge;
-        _up = above >= MinRoom + 120 || above >= below;
-        double room = Math.Min(MaxRoom, _up ? above : below);
-        if (room < MinRoom) return false;
-        _room = room;
+        if (ChooseSide(t) is not RoomSide side) return false;
+        _side = side;
+        _room = Math.Min(MaxFor(side), Space(t, side, AreaFor(t)));
+        _anchor = _dock.DropFor(side, 1);
+        _revealed = false;
+        _slide.BeginAnimation(TranslateTransform.XProperty, null);
+        _slide.BeginAnimation(TranslateTransform.YProperty, null);
+        _slide.X = _slide.Y = 0;
         PlaceOverRoom(t);
 
         // laid out (so the page can load) but not shown until the tool bar has opened
@@ -321,25 +429,49 @@ public sealed class LookUpPanel : Grid
 
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         var quick = TimeSpan.FromMilliseconds(120);
-        var grow = new DoubleAnimation(room, RiseTime) { EasingFunction = ease };
+        _dock.Widen?.Invoke(true, RiseTime);
+        var grow = new DoubleAnimation(_room, RiseTime) { EasingFunction = ease };
         grow.Completed += (_, _) => { if (gen == _gen && _open) Reveal(); };
-        if (_up)
-        {
-            _dock.RoomBelow.BeginAnimation(HeightProperty, new DoubleAnimation(0, quick));
-            _dock.Drop.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, quick));
-            _dock.RoomAbove.BeginAnimation(HeightProperty, grow);
-        }
-        else
-        {
-            _dock.RoomAbove.BeginAnimation(HeightProperty, new DoubleAnimation(0, quick));
-            _dock.RoomBelow.BeginAnimation(HeightProperty, grow);
-            _dock.Drop.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(room, RiseTime) { EasingFunction = ease });
-        }
+        foreach (var other in Sides)
+            if (other != side) RoomOf(other).BeginAnimation(SizeOf(other), new DoubleAnimation(0, quick));
+        RoomOf(side).BeginAnimation(SizeOf(side), grow);
+        AnimateDrop(_dock.DropFor(side, _room), RiseTime, ease);
         return true;
+    }
+
+    /// <summary>The page moves to the tool bar's other side: that room opens while this one closes, and the page slides
+    /// across underneath the tool bar (beneath it while it passes).</summary>
+    private void Flip(Rect t, RoomSide to, double room)
+    {
+        var from = _side;
+        var was = new Point(Margin.Left + _slide.X, Margin.Top + _slide.Y);   // where it is on screen now
+        _side = to;
+        _room = room;
+        _anchor = _dock.DropFor(to, 1);
+        var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
+        RoomOf(from).BeginAnimation(SizeOf(from), new DoubleAnimation(0, FlipTime) { EasingFunction = ease });
+        RoomOf(to).BeginAnimation(SizeOf(to), new DoubleAnimation(room, FlipTime) { EasingFunction = ease });
+        AnimateDrop(_dock.DropFor(to, room), FlipTime, ease);
+        PlaceOverRoom(t);   // its new place, which it slides to from the old one
+        if (!_flipping) _restZ = Panel.GetZIndex(this);
+        _flipping = true;
+        Panel.SetZIndex(this, _restZ - 10);   // under the tool bar
+        int flip = ++_flips;
+        var slideX = new DoubleAnimation(was.X - Margin.Left, 0, FlipTime) { EasingFunction = ease };
+        slideX.Completed += (_, _) =>
+        {
+            if (flip != _flips) return;
+            _flipping = false;
+            Panel.SetZIndex(this, _restZ);   // over the room again
+        };
+        _slide.BeginAnimation(TranslateTransform.XProperty, slideX);
+        _slide.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(was.Y - Margin.Top, 0, FlipTime) { EasingFunction = ease });
     }
 
     private void Reveal()
     {
+        if (_revealed) return;
+        _revealed = true;
         Visibility = Visibility.Visible;
         _body.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140)));
         HoverChanged?.Invoke();
@@ -348,39 +480,56 @@ public sealed class LookUpPanel : Grid
 
     private void Sink(TimeSpan time)
     {
+        _dock.Widen?.Invoke(false, time);
+        if (_flipping) { _flipping = false; ++_flips; Panel.SetZIndex(this, _restZ); }
         if (time == TimeSpan.Zero)
         {
-            SetRoom(_dock.RoomAbove, 0);
-            SetRoom(_dock.RoomBelow, 0);
-            SetDrop(0);
+            foreach (var side in Sides) SetRoom(side, 0);
+            SetDrop(new Vector());
             return;
         }
         var ease = new CubicEase { EasingMode = EasingMode.EaseInOut };
-        _dock.RoomAbove.BeginAnimation(HeightProperty, new DoubleAnimation(0, time) { EasingFunction = ease });
-        _dock.RoomBelow.BeginAnimation(HeightProperty, new DoubleAnimation(0, time) { EasingFunction = ease });
-        _dock.Drop.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, time) { EasingFunction = ease });
+        foreach (var side in Sides) RoomOf(side).BeginAnimation(SizeOf(side), new DoubleAnimation(0, time) { EasingFunction = ease });
+        AnimateDrop(new Vector(), time, ease);
     }
 
-    private static void SetRoom(FrameworkElement room, double h)
+    private void SetRoom(RoomSide side, double size)
     {
-        room.BeginAnimation(HeightProperty, null);
-        room.Height = h;
+        var room = RoomOf(side);
+        room.BeginAnimation(SizeOf(side), null);
+        room.SetValue(SizeOf(side), size);
     }
 
-    private void SetDrop(double y)
+    private void SetDrop(Vector v)
     {
+        _dock.Drop.BeginAnimation(TranslateTransform.XProperty, null);
         _dock.Drop.BeginAnimation(TranslateTransform.YProperty, null);
-        _dock.Drop.Y = y;
+        _dock.Drop.X = v.X;
+        _dock.Drop.Y = v.Y;
+    }
+
+    private void AnimateDrop(Vector v, TimeSpan time, IEasingFunction ease)
+    {
+        _dock.Drop.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(v.X, time) { EasingFunction = ease });
+        _dock.Drop.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(v.Y, time) { EasingFunction = ease });
     }
 
     /// <summary>Docked: the page covers the tool bar's room, inside its border and padding, with a small gap to the buttons.</summary>
     private void PlaceOverRoom(Rect t)
     {
         double i = _dock.Inset;
-        Width = Math.Max(0, t.Width - 2 * i);
-        Height = Math.Max(0, _room - Gap);
-        double top = _up ? t.Top - _room + i : t.Bottom - i + Gap;
-        Margin = new Thickness(t.Left + i, top, 0, 0);
+        if (Sideways(_side))
+        {
+            Width = Math.Max(0, _room - Gap);
+            Height = Math.Max(0, t.Height - 2 * i);
+            Margin = new Thickness(_side == RoomSide.Left ? t.Left - _room + i : t.Right - i + Gap, t.Top + i, 0, 0);
+        }
+        else
+        {
+            Width = Math.Max(0, t.Width - 2 * i);
+            Height = Math.Max(0, _room - Gap);
+            Margin = new Thickness(t.Left + i, _side == RoomSide.Above ? t.Top - _room + i : t.Bottom - i + Gap, 0, 0);
+        }
     }
 
     /// <summary>Docked but without a tool bar (no PDF open): a card where the tool bar would be.</summary>

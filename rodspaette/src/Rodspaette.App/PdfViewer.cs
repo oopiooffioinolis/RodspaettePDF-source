@@ -60,6 +60,12 @@ public sealed class PdfViewer : Grid
     public int CurrentPage { get; private set; }
     public bool HasSelection => _selPage >= 0 && _selText != null && _moved;
 
+    /// <summary>Laid out as one half of split view (the window keeps this up to date).</summary>
+    public bool InHalf { get; set; }
+
+    // split view opening or closing around this view: its place, kept until its pane has the new width (see KeepPlace)
+    private (double width, bool guessed, bool atTop, int page, double fy, double dx)? _keep;
+
     public Tool Tool
     {
         get => _tool;
@@ -151,6 +157,7 @@ public sealed class PdfViewer : Grid
     private void Relayout(double anchorY = -1)
     {
         if (Doc.PageCount == 0) return;
+        if (_keep != null) { PlaceKept(); if (_keep == null) return; }   // split view opened or closed: scale with the pane
         double ay = anchorY >= 0 ? anchorY : 0;
         bool hadLayout = _top.Length == Doc.PageCount && _top.Length > 0;
         (int page, double frac) anchor = hadLayout ? Anchor(ay) : (CurrentPage, 0.0);
@@ -162,6 +169,55 @@ public sealed class PdfViewer : Grid
         _sv.ScrollToHorizontalOffset(Math.Max(0, hFrac * _contentWidth - _sv.ViewportWidth / 2));
         ZoomChanged?.Invoke();
         ScheduleRender();
+    }
+
+    /// <summary>
+    /// Split view is opening or closing around this view (it changes between one half of the reading area and the whole
+    /// of it). Remembers what is in the middle of the view, so that once the pane has its new width the page scales with
+    /// the pane and that spot is in the middle again (see PlaceKept). A centred page stays centred, at the same share of
+    /// its pane's width. <paramref name="wholeWidth"/>: for a view never laid out yet, the width it would have had on its
+    /// own. <paramref name="atTop"/>: keep the top of the view in place instead (files coming back as a pair at launch).
+    /// </summary>
+    public void KeepPlace(double wholeWidth, bool atTop = false)
+    {
+        if (Doc.PageCount == 0) return;
+        if (_top.Length == Doc.PageCount && _top.Length > 0 && _sv.ViewportWidth > 0)
+        {
+            var (page, fy) = Anchor(atTop ? 0 : _sv.ViewportHeight / 2);
+            double dx = (_sv.HorizontalOffset + _sv.ViewportWidth / 2 - _contentWidth / 2) / _k;   // across, from the pages' middle
+            _keep = (_sv.ViewportWidth, false, atTop, page, fy, dx);
+        }
+        else _keep = (wholeWidth, true, true, CurrentPage, 0, 0);   // opens at its page, as it would on its own
+    }
+
+    /// <summary>The pane has its new width (see KeepPlace): a fixed zoom changes by as much as the width did ("fit width"
+    /// simply fits the new width), and the spot that was in the middle of the view is put back in the middle.</summary>
+    public void PlaceKept()
+    {
+        if (_keep is not { } keep || Doc.PageCount == 0) return;
+        double vw = _sv.ViewportWidth;
+        if (vw <= 0) return;   // not laid out yet: its first layout does this
+        _keep = null;
+        double before = keep.guessed ? keep.width - (ActualWidth - vw) : keep.width;   // (a guess is the pane's width, scroll bar included)
+        if (!FitWidth && before > 1) _k = Math.Clamp(_k * vw / before, 0.1 * 96.0 / 72.0, 8 * 96.0 / 72.0);
+        ComputeLayout();
+        foreach (var el in _live.Values) PlaceElement(el);
+        _sv.UpdateLayout();
+        int p = Math.Clamp(keep.page, 0, _top.Length - 1);
+        double y = _top[p] + keep.fy * _h[p] - (keep.atTop ? 0 : _sv.ViewportHeight / 2);
+        _sv.ScrollToVerticalOffset(Math.Max(0, y));
+        _sv.ScrollToHorizontalOffset(Math.Max(0, _contentWidth / 2 + keep.dx * _k - vw / 2));
+        _sv.UpdateLayout();   // (so a layout that follows starts from here)
+        ZoomChanged?.Invoke();
+        ScheduleRender();
+    }
+
+    /// <summary>The share of the reading area's width this view has: 1 on its own, about a half in split view.</summary>
+    private double Share()
+    {
+        if (!InHalf || Parent is not FrameworkElement area || area.ActualWidth <= 0 || _sv.ViewportWidth <= 0) return 1;
+        double whole = area.ActualWidth - (ActualWidth - _sv.ViewportWidth);
+        return whole > 1 ? Math.Clamp(_sv.ViewportWidth / whole, 0.05, 1) : 1;
     }
 
     private int PageAt(double y)
@@ -437,11 +493,14 @@ public sealed class PdfViewer : Grid
 
     public void SetZoom(double zoom, double anchorViewportY = -1)
     {
+        _keep = null;
         zoom = Math.Clamp(zoom, 0.1, 8);
         FitWidth = false;
         _k = zoom * 96.0 / 72.0;
         _settings.FitWidth = false;
-        _settings.Zoom = zoom;
+        // files open at the last zoom chosen, as it would be on its own: in a half of split view, twice what it shows
+        // (a file opened into a half, or coming back as a pair at launch, scales to the half from there)
+        _settings.Zoom = Math.Clamp(zoom / Share(), 0.1, 8);
         Relayout(anchorViewportY >= 0 ? anchorViewportY : _sv.ViewportHeight * 0.3);
     }
 
@@ -450,6 +509,7 @@ public sealed class PdfViewer : Grid
 
     public void FitToWidth()
     {
+        _keep = null;
         FitWidth = true;
         _settings.FitWidth = true;
         Relayout(_sv.ViewportHeight * 0.3);

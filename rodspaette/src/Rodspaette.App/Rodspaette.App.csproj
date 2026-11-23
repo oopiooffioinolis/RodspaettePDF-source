@@ -14,8 +14,8 @@
     <Product>Rødspætte PDF</Product>
     <AssemblyTitle>Rødspætte PDF</AssemblyTitle>
     <!-- shown as "1.01": bump by 0.01 with every feature update -->
-    <Version>2.3.0</Version>
-    <InformationalVersion>2.03</InformationalVersion>
+    <Version>3.0.6</Version>
+    <InformationalVersion>3.06</InformationalVersion>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -47,6 +47,7 @@
     <Resource Include="Assets\splash-eyes.png" />
     <Resource Include="Assets\lost-body.png" />
     <Resource Include="Assets\lost-eyes.png" />
+    <Resource Include="Assets\toolbar-eyes.png" />
   </ItemGroup>
 
 </Project>

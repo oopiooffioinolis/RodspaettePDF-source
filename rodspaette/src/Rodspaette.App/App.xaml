@@ -187,6 +187,40 @@
                 </Setter>
             </Style>
 
+            <!-- a round floating button (the swap button on the line between split pages) -->
+            <Style x:Key="RoundButton" TargetType="Button">
+                <Setter Property="Width" Value="34"/>
+                <Setter Property="Height" Value="34"/>
+                <Setter Property="Foreground" Value="{DynamicResource B.Text2}"/>
+                <Setter Property="Background" Value="{DynamicResource B.Glass}"/>
+                <Setter Property="Focusable" Value="False"/>
+                <Setter Property="IsTabStop" Value="False"/>
+                <Setter Property="ToolTipService.InitialShowDelay" Value="600"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Grid>
+                                <Ellipse Fill="{TemplateBinding Background}" Stroke="{DynamicResource B.Hair}" StrokeThickness="1">
+                                    <Ellipse.Effect>
+                                        <DropShadowEffect BlurRadius="10" ShadowDepth="2" Direction="270" Opacity="0.18"/>
+                                    </Ellipse.Effect>
+                                </Ellipse>
+                                <Ellipse x:Name="Hl" Fill="{DynamicResource B.Hover}" Visibility="Collapsed"/>
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Hl" Property="Visibility" Value="Visible"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter Property="Opacity" Value="0.8"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
             <Style x:Key="ToolToggle" TargetType="ToggleButton" BasedOn="{StaticResource IconButton}">
                 <Setter Property="Width" Value="40"/>
                 <Setter Property="Height" Value="40"/>

@@ -33,6 +33,27 @@ public static class Updater
         return Normalize(desk);
     }
 
+    /// <summary>The version in the source folder when it is newer than this app (e.g. "2.05" while 2.04 runs), else null.
+    /// Every update to the source raises its version, so a newer number means there is something to install.</summary>
+    public static string? NewerSourceVersion(AppSettings s)
+    {
+        try
+        {
+            if (FindSource(s) is not { } source) return null;
+            var m = System.Text.RegularExpressions.Regex.Match(File.ReadAllText(Path.Combine(source, Csproj)),
+                @"<InformationalVersion>\s*([^<\s]+)\s*</InformationalVersion>");
+            if (!m.Success) return null;
+            string v = m.Groups[1].Value;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var num = System.Globalization.NumberStyles.Number;
+            bool newer = decimal.TryParse(v, num, inv, out var a) && decimal.TryParse(AppInfo.Version, num, inv, out var b)
+                ? a > b
+                : !string.Equals(v, AppInfo.Version, StringComparison.Ordinal);
+            return newer ? v : null;
+        }
+        catch { return null; }
+    }
+
     /// <summary>Accepts the source folder itself or the folder the zip was unzipped into.</summary>
     public static string? Normalize(string? dir)
     {
