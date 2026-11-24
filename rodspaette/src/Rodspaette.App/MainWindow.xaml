@@ -133,6 +133,7 @@
                             </DockPanel>
                             <Border Height="1" Margin="8,5" Background="{DynamicResource B.Hair}"/>
                             <Button x:Name="SettingsUpdateItem" Style="{StaticResource MenuItemButton}" Click="SettingsUpdate_Click"><DockPanel><TextBlock x:Name="SettingsUpdateNew" DockPanel.Dock="Right" Text="New" FontWeight="SemiBold" Foreground="{DynamicResource B.New}" Visibility="Collapsed"/><TextBlock x:Name="SettingsUpdateText" Text="Update app"/></DockPanel></Button>
+                            <Button Style="{StaticResource MenuItemButton}" Click="SettingsRequest_Click"><TextBlock Text="Update request…"/></Button>
                             <TextBlock x:Name="SettingsVersion" Margin="12,2,12,6" FontSize="12" Foreground="{DynamicResource B.Muted}"/>
                         </StackPanel>
                     </Border>
@@ -591,77 +592,239 @@
                             <local:IconView Data="M9 4h6l-1 6 3 3H7l3-3z M12 13v7" Width="16" Height="16"/>
                         </ToggleButton>
                     </DockPanel>
-                    <Button DockPanel.Dock="Top" Style="{StaticResource RowButton}" Background="{DynamicResource B.Hover}" Click="Menu_Open" Padding="10,0" Height="36">
-                        <DockPanel>
-                            <TextBlock DockPanel.Dock="Right" local:Hint.Shortcut="open" FontSize="12" Foreground="{DynamicResource B.Muted}"/>
-                            <local:IconView DockPanel.Dock="Left" Data="M12 5v14 M5 12h14" Width="16" Height="16" Margin="0,0,10,0"/>
-                            <TextBlock Text="Open file" FontWeight="SemiBold"/>
-                        </DockPanel>
-                    </Button>
-                    <TextBlock DockPanel.Dock="Top" Text="OPEN TABS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource B.Muted}" Margin="10,16,0,6"/>
-                    <ItemsControl x:Name="TabsList" DockPanel.Dock="Top">
-                        <ItemsControl.Resources>
-                            <!-- one side of a split pair (the two files shown side by side share a row) -->
-                            <DataTemplate x:Key="TabHalf" DataType="{x:Type local:TabRow}">
-                                <Button Style="{StaticResource RowButton}" Click="TabRow_Click" Padding="8,7" Background="{Binding Background}">
-                                    <DockPanel>
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="20" Height="20" Click="TabClose_Click" ToolTip="Close tab" local:Hint.Tip="closetab">
-                                            <local:IconView Data="M7 7l10 10 M17 7L7 17" Width="10" Height="10"/>
-                                        </Button>
-                                        <local:IconView DockPanel.Dock="Left" Data="M7 3h7l5 5v13H7z M14 3v5h5" Width="14" Height="14" Margin="0,0,6,0" IconBrush="{Binding IconBrush}"/>
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding Tab.Name}" TextTrimming="CharacterEllipsis" FontWeight="{Binding Weight}"/>
-                                            <TextBlock Text="{Binding Tab.Meta}" FontSize="11.5" Foreground="{DynamicResource B.Muted}" TextTrimming="CharacterEllipsis"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                </Button>
-                            </DataTemplate>
-                            <!-- a file of its own -->
-                            <DataTemplate DataType="{x:Type local:TabRow}">
-                                <Button Style="{StaticResource RowButton}" Click="TabRow_Click" Margin="0,0,0,2" Background="{Binding Background}">
-                                    <DockPanel>
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="24" Height="24" Click="TabClose_Click" ToolTip="Close tab" local:Hint.Tip="closetab">
-                                            <local:IconView Data="M7 7l10 10 M17 7L7 17" Width="12" Height="12"/>
-                                        </Button>
-                                        <local:IconView DockPanel.Dock="Left" Data="M7 3h7l5 5v13H7z M14 3v5h5" Width="16" Height="16" Margin="0,0,10,0" IconBrush="{Binding IconBrush}"/>
-                                        <StackPanel>
-                                            <TextBlock Text="{Binding Tab.Name}" TextTrimming="CharacterEllipsis" FontWeight="{Binding Weight}"/>
-                                            <TextBlock Text="{Binding Tab.Meta}" FontSize="11.5" Foreground="{DynamicResource B.Muted}" TextTrimming="CharacterEllipsis"/>
-                                        </StackPanel>
-                                    </DockPanel>
-                                </Button>
-                            </DataTemplate>
-                            <!-- a split pair: left file, right file -->
-                            <DataTemplate DataType="{x:Type local:PairRow}">
-                                <Border Background="{Binding Background}" CornerRadius="9" Margin="0,0,0,2">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="*"/>
-                                            <ColumnDefinition Width="Auto"/>
-                                            <ColumnDefinition Width="*"/>
-                                        </Grid.ColumnDefinitions>
-                                        <ContentPresenter Grid.Column="0" Content="{Binding Left}" ContentTemplate="{StaticResource TabHalf}"/>
-                                        <Rectangle Grid.Column="1" Width="1" Margin="1,9" Fill="{DynamicResource B.Hair}"/>
-                                        <ContentPresenter Grid.Column="2" Content="{Binding Right}" ContentTemplate="{StaticResource TabHalf}"/>
-                                    </Grid>
+                    <!-- Open file | Open group (3.07): one button in two halves. Open group's drop-down hangs from its half, as wide as both -->
+                    <Grid x:Name="OpenButtons" DockPanel.Dock="Top" Height="36" Margin="0,0,0,6">
+                        <Grid.Resources>
+                            <!-- a half: the panel's tint, deeper under the mouse -->
+                            <ControlTemplate x:Key="OpenHalf" TargetType="ButtonBase">
+                                <Border Background="{DynamicResource B.Hover}" CornerRadius="9">
+                                    <Border x:Name="Hi" Background="Transparent" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                                        <ContentPresenter VerticalAlignment="Center"/>
+                                    </Border>
                                 </Border>
-                            </DataTemplate>
-                        </ItemsControl.Resources>
-                    </ItemsControl>
-                    <TextBlock DockPanel.Dock="Top" Text="RECENT" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource B.Muted}" Margin="10,16,0,6"/>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <ItemsControl x:Name="RecentList">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate>
-                                    <Button Style="{StaticResource RowButton}" Click="Recent_Click" ToolTip="{Binding Path}" Height="32" Padding="10,0">
-                                        <DockPanel>
-                                            <TextBlock DockPanel.Dock="Right" Text="{Binding When}" FontSize="11.5" Foreground="{DynamicResource B.Muted}" Margin="8,0,0,0"/>
-                                            <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource B.Text2}"/>
-                                        </DockPanel>
-                                    </Button>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
+                                <ControlTemplate.Triggers>
+                                    <Trigger Property="IsMouseOver" Value="True">
+                                        <Setter TargetName="Hi" Property="Background" Value="{DynamicResource B.Hover}"/>
+                                    </Trigger>
+                                </ControlTemplate.Triggers>
+                            </ControlTemplate>
+                        </Grid.Resources>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="4"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <Button Grid.Column="0" Template="{StaticResource OpenHalf}" Click="Menu_Open" Padding="10,0" Focusable="False"
+                                Foreground="{DynamicResource B.Text}" FontSize="13" ToolTip="Open file" local:Hint.Tip="open">
+                            <DockPanel>
+                                <local:IconView DockPanel.Dock="Left" Data="M12 5v14 M5 12h14" Width="16" Height="16" Margin="0,0,8,0"/>
+                                <TextBlock Text="Open file" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                        </Button>
+                        <ToggleButton x:Name="OpenGroupToggle" Grid.Column="2" Template="{StaticResource OpenHalf}" Click="OpenGroupToggle_Click" Padding="10,0" Focusable="False"
+                                      Foreground="{DynamicResource B.Text}" FontSize="13" ToolTip="Open a group of files">
+                            <DockPanel>
+                                <local:IconView DockPanel.Dock="Right" Data="M7 10l5 5 5-5" Width="14" Height="14" Margin="6,0,0,0" IconBrush="{DynamicResource B.Muted}"/>
+                                <local:IconView DockPanel.Dock="Left" Data="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" Width="16" Height="16" Margin="0,0,8,0"/>
+                                <TextBlock Text="Open group" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                            </DockPanel>
+                        </ToggleButton>
+                        <!-- Open group's drop-down: its top is Open group drawn again, joined to the card below it, so the two are one shape.
+                             (No offset: the popup lines up the corner of what it shows, inside the margin left for the shadow.) -->
+                        <Popup x:Name="OpenGroupMenu" PlacementTarget="{Binding ElementName=OpenButtons}" Placement="Relative"
+                               StaysOpen="False" AllowsTransparency="True" PopupAnimation="Fade">
+                            <Grid x:Name="OpenGroupDrop" Margin="10" TextElement.Foreground="{DynamicResource B.Text}" TextElement.FontFamily="{StaticResource UiFont}" TextElement.FontSize="13">
+                                <Grid.Effect>
+                                    <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Opacity="0.22" Color="Black"/>
+                                </Grid.Effect>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="36"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="4"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Border Grid.Row="1" Grid.ColumnSpan="3" Background="{DynamicResource B.MenuBg}" BorderBrush="{DynamicResource B.Hair}" BorderThickness="1"
+                                        CornerRadius="12,0,12,12" Padding="6">
+                                    <StackPanel>
+                                        <TextBlock x:Name="GroupListEmpty" Text="No groups yet. Right-click an open file in the list to start one, then drag other files into its box."
+                                                   TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource B.Muted}" Margin="10,8,10,6"/>
+                                        <ScrollViewer MaxHeight="330" VerticalScrollBarVisibility="Auto">
+                                            <ItemsControl x:Name="GroupList">
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <Button Style="{StaticResource MenuItemButton}" MinWidth="0" Click="GroupOpen_Click" ToolTip="Open all its files">
+                                                            <DockPanel>
+                                                                <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="26" Height="26" Margin="4,0,-6,0" Click="GroupDelete_Click"
+                                                                        ToolTip="Delete the group (its files aren't touched)">
+                                                                    <local:IconView Data="M5 7h14 M10 7V5h4v2 M7 7l1 13h8l1-13" Width="14" Height="14" IconBrush="{DynamicResource B.Muted}"/>
+                                                                </Button>
+                                                                <TextBlock DockPanel.Dock="Right" Text="{Binding Detail}" FontSize="11.5" Foreground="{DynamicResource B.Muted}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                                                                <Ellipse DockPanel.Dock="Left" Width="10" Height="10" Fill="{Binding Dot}" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                                                                <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                                            </DockPanel>
+                                                        </Button>
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+                                        </ScrollViewer>
+                                        <Border x:Name="GroupNewSep" Height="1" Margin="8,5" Background="{DynamicResource B.Hair}"/>
+                                        <Button x:Name="GroupNewItem" Style="{StaticResource MenuItemButton}" MinWidth="0" Click="GroupNew_Click">
+                                            <DockPanel>
+                                                <local:IconView DockPanel.Dock="Left" Data="M12 5v14 M5 12h14" Width="16" Height="16" Margin="0,0,10,0" IconBrush="{DynamicResource B.Text}"/>
+                                                <TextBlock x:Name="GroupNewText" Text="New group" TextTrimming="CharacterEllipsis"/>
+                                            </DockPanel>
+                                        </Button>
+                                    </StackPanel>
+                                </Border>
+                                <Border Grid.Row="0" Grid.Column="2" Margin="0,0,0,-1" Background="{DynamicResource B.MenuBg}" BorderBrush="{DynamicResource B.Hair}" BorderThickness="1,1,1,0"
+                                        CornerRadius="9,9,0,0" Padding="10,0" Cursor="Hand" MouseLeftButtonUp="OpenGroupTab_Click" ToolTip="Close">
+                                    <DockPanel VerticalAlignment="Center">
+                                        <local:IconView DockPanel.Dock="Right" Data="M7 14l5-5 5 5" Width="14" Height="14" Margin="6,0,0,0" IconBrush="{DynamicResource B.Muted}"/>
+                                        <local:IconView DockPanel.Dock="Left" Data="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" Width="16" Height="16" Margin="0,0,8,0"
+                                                        IconBrush="{DynamicResource B.Text}"/>
+                                        <TextBlock Text="Open group" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                    </DockPanel>
+                                </Border>
+                            </Grid>
+                        </Popup>
+                    </Grid>
+                    <!-- everything under the Open buttons scrolls, together (3.09). The scroll bar has a lane of its own at the
+                         right (the rows and boxes make room for it when it comes), so it never covers a row or a group's box.
+                         Empty space in it starts a box to pick files with. -->
+                    <ScrollViewer x:Name="FilesScroll" Margin="-10,0,-10,-12" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto" Focusable="False">
+                        <!-- rows scrolled up under the Open buttons fade out over a few points (with a little space above), rather than
+                             being cut off at a hard edge -->
+                        <ScrollViewer.OpacityMask>
+                            <LinearGradientBrush MappingMode="Absolute" StartPoint="0,0" EndPoint="0,10">
+                                <GradientStop Color="Transparent" Offset="0"/>
+                                <GradientStop Color="Black" Offset="1"/>
+                            </LinearGradientBrush>
+                        </ScrollViewer.OpacityMask>
+                        <Grid x:Name="FilesContent" Background="Transparent" MinHeight="{Binding ViewportHeight, ElementName=FilesScroll}">
+                            <StackPanel Margin="10,0,10,12">
+                                <!-- OPEN TABS, and the switch that folds up what isn't the active group (3.12) -->
+                                <DockPanel Margin="10,5,2,3">
+                                    <ToggleButton x:Name="CollapseSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center"
+                                                  Click="CollapseSwitch_Click" ToolTip="Only the active group: the other groups fold up to one row each (click a group's name to switch to it), and so do the files in no group"/>
+                                    <TextBlock DockPanel.Dock="Right" Text="Active only" FontSize="11.5" Foreground="{DynamicResource B.Muted}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                                    <TextBlock Text="OPEN TABS" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource B.Muted}" VerticalAlignment="Center"/>
+                                </DockPanel>
+                                <!-- the tabs, over their groups' boxes (a group's files sit together in a box filled with its colour, since 3.07) -->
+                                <Grid>
+                                    <Canvas x:Name="GroupBoxes" IsHitTestVisible="False"/>
+                                    <ItemsControl x:Name="TabsList">
+                                        <ItemsControl.Resources>
+                                            <!-- one side of a split pair (the two files shown side by side share a row) -->
+                                            <DataTemplate x:Key="TabHalf" DataType="{x:Type local:TabRow}">
+                                                <Button Style="{StaticResource RowButton}" Click="TabRow_Click" Padding="8,7" Background="{Binding Background}">
+                                                    <DockPanel Opacity="{Binding Tab.LoadedOpacity}">
+                                                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="20" Height="20" Click="TabClose_Click" ToolTip="Close tab" local:Hint.Tip="closetab">
+                                                            <local:IconView Data="M7 7l10 10 M17 7L7 17" Width="10" Height="10"/>
+                                                        </Button>
+                                                        <local:IconView DockPanel.Dock="Left" Data="M7 3h7l5 5v13H7z M14 3v5h5" Width="14" Height="14" Margin="0,0,6,0" IconBrush="{Binding IconBrush}"/>
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Tab.Name}" TextTrimming="CharacterEllipsis" FontWeight="{Binding Weight}"/>
+                                                            <TextBlock Text="{Binding Tab.Meta}" FontSize="11.5" Foreground="{DynamicResource B.Muted}" TextTrimming="CharacterEllipsis"/>
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                </Button>
+                                            </DataTemplate>
+                                            <!-- a file of its own (lifted with other picked files: how many it carries) -->
+                                            <DataTemplate DataType="{x:Type local:TabRow}">
+                                                <Button Style="{StaticResource RowButton}" Click="TabRow_Click" Margin="0,0,0,2" Background="{Binding Background}">
+                                                    <DockPanel Opacity="{Binding Tab.LoadedOpacity}">
+                                                        <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="24" Height="24" Click="TabClose_Click" ToolTip="Close tab" local:Hint.Tip="closetab">
+                                                            <local:IconView Data="M7 7l10 10 M17 7L7 17" Width="12" Height="12"/>
+                                                        </Button>
+                                                        <Border DockPanel.Dock="Right" Visibility="{Binding CountVisibility}" Background="{DynamicResource B.Accent}" CornerRadius="9"
+                                                                Padding="7,1" Margin="6,0,4,0" VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding Count}" Foreground="White" FontSize="11.5" FontWeight="SemiBold"/>
+                                                        </Border>
+                                                        <local:IconView DockPanel.Dock="Left" Data="M7 3h7l5 5v13H7z M14 3v5h5" Width="16" Height="16" Margin="0,0,10,0" IconBrush="{Binding IconBrush}"/>
+                                                        <StackPanel>
+                                                            <TextBlock Text="{Binding Tab.Name}" TextTrimming="CharacterEllipsis" FontWeight="{Binding Weight}"/>
+                                                            <TextBlock Text="{Binding Tab.Meta}" FontSize="11.5" Foreground="{DynamicResource B.Muted}" TextTrimming="CharacterEllipsis"/>
+                                                        </StackPanel>
+                                                    </DockPanel>
+                                                </Button>
+                                            </DataTemplate>
+                                            <!-- a split pair: left file, right file -->
+                                            <DataTemplate DataType="{x:Type local:PairRow}">
+                                                <Border Background="{Binding Background}" CornerRadius="9" Margin="0,0,0,2">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <ContentPresenter Grid.Column="0" Content="{Binding Left}" ContentTemplate="{StaticResource TabHalf}"/>
+                                                        <Rectangle Grid.Column="1" Width="1" Margin="1,9" Fill="{DynamicResource B.Hair}"/>
+                                                        <ContentPresenter Grid.Column="2" Content="{Binding Right}" ContentTemplate="{StaticResource TabHalf}"/>
+                                                    </Grid>
+                                                </Border>
+                                            </DataTemplate>
+                                            <!-- a group's first row: its colour, its name (click for its menu; folded up: click to make it the active group), how many
+                                                 of its files are open, and × to close them all. Drag it to move the whole group. -->
+                                            <DataTemplate DataType="{x:Type local:GroupHead}">
+                                                <DockPanel Margin="0,6,0,2" Height="30" Background="Transparent">
+                                                    <Button DockPanel.Dock="Right" Style="{StaticResource IconButton}" Width="24" Height="24" Margin="0,0,5,0" Click="GroupClose_Click" ToolTip="Close the group's files">
+                                                        <local:IconView Data="M7 7l10 10 M17 7L7 17" Width="12" Height="12"/>
+                                                    </Button>
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding Count}" ToolTip="Files open" FontSize="11.5" Foreground="{DynamicResource B.Muted}" VerticalAlignment="Center" Margin="6,0,4,0"/>
+                                                    <Button DockPanel.Dock="Left" Style="{StaticResource IconButton}" Width="24" Height="24" Margin="5,0,0,0" Click="GroupColour_Click" ToolTip="Colour of the group">
+                                                        <Ellipse Width="11" Height="11" Fill="{Binding Dot}"/>
+                                                    </Button>
+                                                    <Button Style="{StaticResource RowButton}" HorizontalAlignment="Left" Padding="6,0" Height="24" Click="GroupName_Click" ToolTip="{Binding NameTip}">
+                                                        <DockPanel>
+                                                            <local:IconView DockPanel.Dock="Right" Data="M10 7l5 5-5 5" Width="12" Height="12" Margin="4,0,0,0" Visibility="{Binding FoldedVisibility}"
+                                                                            IconBrush="{DynamicResource B.Muted}"/>
+                                                            <TextBlock Text="{Binding Name}" FontSize="12.5" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+                                                        </DockPanel>
+                                                    </Button>
+                                                </DockPanel>
+                                            </DataTemplate>
+                                            <!-- the files in no group, folded into one row (while a group is the active one): click to make them the active ones -->
+                                            <DataTemplate DataType="{x:Type local:LooseHead}">
+                                                <Button Style="{StaticResource RowButton}" Margin="0,6,0,4" Padding="10,0" Height="32" Click="LooseHead_Click"
+                                                        BorderBrush="{DynamicResource B.Hair}" BorderThickness="1" ToolTip="Show the files that aren't in a group">
+                                                    <DockPanel>
+                                                        <TextBlock DockPanel.Dock="Right" Text="{Binding Count}" FontSize="11.5" Foreground="{DynamicResource B.Muted}" VerticalAlignment="Center" Margin="6,0,4,0"/>
+                                                        <local:IconView DockPanel.Dock="Left" Data="M7 3h7l5 5v13H7z M14 3v5h5" Width="14" Height="14" Margin="1,0,10,0" IconBrush="{DynamicResource B.Muted}"/>
+                                                        <local:IconView DockPanel.Dock="Right" Data="M10 7l5 5-5 5" Width="12" Height="12" Margin="4,0,0,0" IconBrush="{DynamicResource B.Muted}"/>
+                                                        <TextBlock Text="Not in a group" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource B.Text2}" VerticalAlignment="Center"/>
+                                                    </DockPanel>
+                                                </Button>
+                                            </DataTemplate>
+                                            <!-- a group's last row: the strip that closes its box -->
+                                            <DataTemplate DataType="{x:Type local:GroupEnd}">
+                                                <Border Height="10"/>
+                                            </DataTemplate>
+                                        </ItemsControl.Resources>
+                                    </ItemsControl>
+                                </Grid>
+                                <TextBlock Text="RECENT" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource B.Muted}" Margin="10,16,0,6"/>
+                                <ItemsControl x:Name="RecentList">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Style="{StaticResource RowButton}" Click="Recent_Click" ToolTip="{Binding Path}" Height="32" Padding="10,0">
+                                                <DockPanel>
+                                                    <TextBlock DockPanel.Dock="Right" Text="{Binding When}" FontSize="11.5" Foreground="{DynamicResource B.Muted}" Margin="8,0,0,0"/>
+                                                    <TextBlock Text="{Binding Name}" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource B.Text2}"/>
+                                                </DockPanel>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                            <!-- the box being drawn to pick files with -->
+                            <Canvas IsHitTestVisible="False">
+                                <Border x:Name="PickBox" Visibility="Collapsed" CornerRadius="4" BorderThickness="1"
+                                        Background="{DynamicResource B.AccentSoft}" BorderBrush="{DynamicResource B.Accent}"/>
+                            </Canvas>
+                        </Grid>
                     </ScrollViewer>
                 </DockPanel>
             </Border>

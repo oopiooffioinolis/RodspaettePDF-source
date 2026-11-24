@@ -100,15 +100,22 @@ public sealed class HitRow : RowBase
     public Brush Background => IsCurrent ? Theme.GetBrush("AccentSoft") : Brushes.Transparent;
 }
 
-public sealed class TabRow
+public sealed class TabRow : RowBase
 {
     public required DocumentTab Tab { get; init; }
     /// <summary>Lifted off the list and being dragged to a new place.</summary>
     public bool Dragged { get; init; }
     /// <summary>One side of a pair's row (the pair's row has the background).</summary>
     public bool InPair { get; init; }
+    private bool _selected;
+    /// <summary>One of the files picked together (a box, Shift or Ctrl+click, Shift+↑↓), since 3.09.</summary>
+    public bool Selected { get => _selected; set { if (_selected != value) { _selected = value; Changed(nameof(Background)); } } }
+    /// <summary>The lifted row carrying other picked files with it: how many files in all.</summary>
+    public string? Count { get; init; }
+    public Visibility CountVisibility => Count == null ? Visibility.Collapsed : Visibility.Visible;
     /// <summary>The lifted row is solid, so what it passes over doesn't show through.</summary>
-    public Brush Background => Dragged ? Theme.Solid("AccentSoft", "Card") : InPair ? Brushes.Transparent : Tab.IsActive ? Theme.GetBrush("Hover") : Brushes.Transparent;
+    public Brush Background => Dragged ? Theme.Solid("AccentSoft", "Card") : Selected ? Theme.GetBrush("AccentSoft")
+        : InPair ? Brushes.Transparent : Tab.IsActive ? Theme.GetBrush("Hover") : Brushes.Transparent;
     public FontWeight Weight => Tab.IsActive ? FontWeights.SemiBold : FontWeights.Normal;
     public Brush IconBrush => Tab.IsActive ? Theme.GetBrush("Accent") : Theme.GetBrush("Muted");
 }
@@ -202,6 +209,9 @@ public partial class MainWindow : Window
         InitMouseMenu();
         InitHomeMenu();
         InitTabDrag();
+        InitGroups();
+        InitSelection();
+        InitSleep();
         _taskbar = new TaskbarTabs(this);
         _taskbar.ActivateRequested += t => { BringToFront(); Activate(t); };
         _taskbar.CloseRequested += async t => await CloseTab(t);
@@ -245,6 +255,7 @@ public partial class MainWindow : Window
         PreviewKeyDown += OnPreviewKeyDown;
         PreviewMouseDown += (_, e) =>
         {
+            _listKeys = TabsPanel.IsVisible && TabsPanel.IsMouseOver;   // (Shift+↑/↓ and Esc pick files there, after a press there)
             ActivatePaneUnderMouse(e);
             ActivateToolbarSide(e);
             // (the eyes button opens and closes Look up itself)
@@ -485,10 +496,12 @@ public partial class MainWindow : Window
         v.Hint += ShowToast;
         v.MenuExtras += AddMenuExtras;
         v.LookUpRequested += OpenLookUp;
+        var known = path;   // (a group keeps its files by path: renamed or saved under another name, a file stays in its group)
         tab.PropertyChanged += (_, e) =>
         {
             if (e.PropertyName is nameof(DocumentTab.Dirty) && tab == _active) UpdateDocChrome();
             if (e.PropertyName is nameof(DocumentTab.Name)) { _taskbar.Rename(tab); if (tab == _active) UpdateDocChrome(); }
+            if (e.PropertyName is nameof(DocumentTab.FilePath)) { FileMoved(known, tab.FilePath); known = tab.FilePath; }
         };
         int last = _s.LastPage(path);
         if (last > 0 && last < doc.PageCount) v.SetInitialPage(last);
@@ -499,21 +512,59 @@ public partial class MainWindow : Window
         _s.Touch(path, last);
         _s.Save();
         RefreshRecent();
-        _ = RunOcr(tab);
+        // (text recognition runs only when asked for, since 3.13: right-click → Recognise text)
     }
 
     private static int CountOutline(List<OutlineItem> items) => items.Sum(i => 1 + CountOutline(i.Children));
     private void MarkAllExpanded(List<OutlineItem> items) { foreach (var i in items) { if (i.Children.Count > 0) _expanded.Add(i); MarkAllExpanded(i.Children); } }
 
-    private async Task RunOcr(DocumentTab tab)
+    private readonly HashSet<DocumentTab> _recognising = new();
+
+    /// <summary>Right-click → Recognise text: the file's scanned pages (images without text) go through the text
+    /// recognition built into Windows, and what it reads is written into the file as an invisible text layer (since
+    /// 3.13), so it can be selected and searched here and in any other reader, and never needs recognising again.
+    /// With other unsaved changes the file isn't saved behind the person's back: the text goes in with the next save.</summary>
+    private async Task RecogniseText(DocumentTab tab)
     {
+        if (!OcrService.Available)
+        {
+            Dialogs.Info(this, "Text can't be recognised", "Windows has no text recognition installed for your languages. Add one under Settings → Time & language → Language & region (a language with \u201COptical character recognition\u201D).");
+            return;
+        }
+        if (!_recognising.Add(tab)) { ShowToast("Already recognising text in this file"); return; }
         try
         {
-            await OcrService.RunAsync(tab,
+            int pages = await OcrService.RunAsync(tab,
                 page => { tab.Viewer.RefreshPage(page); if (_searchMode && tab == _active) _searchDebounce.Start(); },
                 status => tab.OcrStatus = status);
+            if (!_tabs.Contains(tab)) return;
+            if (pages <= 0) { ShowToast("Every page of this file already has text"); return; }
+            await StoreRecognisedText(tab);
         }
-        catch { tab.OcrStatus = ""; }
+        catch (Exception ex)
+        {
+            tab.OcrStatus = "";
+            ErrorLog.Write("recognise text " + tab.Name, ex);
+            ShowToast("Text recognition stopped: " + ex.Message);
+        }
+        finally { _recognising.Remove(tab); }
+    }
+
+    /// <summary>The recognised words go into the file's pages as invisible text, and the file is saved (unless it has
+    /// other unsaved changes, or is password-protected, where it stays as it is: recognised for this session only).</summary>
+    private async Task StoreRecognisedText(DocumentTab tab)
+    {
+        var doc = tab.Doc;
+        if (doc.IsEncrypted) { ShowToast("Text recognised. The file is password-protected, so it can't be stored in it"); return; }
+        var pages = tab.OcrWords.ToList();
+        bool hadChanges = tab.Dirty;
+        await PdfWorker.Shared.Run(() => { foreach (var (page, words) in pages) doc.AddInvisibleText(page, words); });
+        foreach (var (page, _) in pages) { tab.OcrWords.Remove(page); tab.Viewer.RefreshPage(page); }
+        tab.EditVersion++;
+        tab.Dirty = true;
+        if (hadChanges) { ShowToast("Text recognised. It goes into the file with your next save"); return; }
+        if (await Save(tab, false, quiet: true))
+            ShowToast(pages.Count == 1 ? "Text recognised on 1 page, and stored in the file" : $"Text recognised on {pages.Count} pages, and stored in the file");
     }
 
     private void OnDrop(object sender, DragEventArgs e)
@@ -528,6 +579,7 @@ public partial class MainWindow : Window
     /// the keyboard (not when a press on the tool bar, which may be going to its page box, made that side the active one).</summary>
     private void Activate(DocumentTab tab, bool focus = true)
     {
+        if (!WakeForShow(tab)) return;   // (a file that isn't loaded, its group not the active one, opens again first)
         LeaveHome();
         var pair = PairOf(tab);
         // (a pair is on screen when both its files are: dropping a file on one side keeps the pair but changes a file)
@@ -590,10 +642,27 @@ public partial class MainWindow : Window
         BuildTabRows();
     }
 
-    private void BuildTabRows() =>
-        TabsList.ItemsSource = TabUnits().Select(u => u is SplitPair p
-            ? (object)new PairRow { Pair = p, Shown = p == _split, Left = new TabRow { Tab = p.Left, InPair = true }, Right = new TabRow { Tab = p.Right, InPair = true } }
-            : new TabRow { Tab = (DocumentTab)u }).ToList();
+    private void BuildTabRows()
+    {
+        var units = ShownUnits();
+        // the tabs (and the taskbar's thumbnails) in the order the list shows them, pairs and groups kept together
+        var before = _tabs.ToList();
+        SetTabOrder(units);
+        if (!before.SequenceEqual(_tabs)) _taskbar.Reorder(_tabs);
+        TabsList.ItemsSource = units.Select(u => u switch
+        {
+            SplitPair p => (object)new PairRow
+            {
+                Pair = p, Shown = p == _split,
+                Left = new TabRow { Tab = p.Left, InPair = true, Selected = _selected.Contains(p.Left) },
+                Right = new TabRow { Tab = p.Right, InPair = true, Selected = _selected.Contains(p.Right) },
+            },
+            DocumentTab t => new TabRow { Tab = t, Selected = _selected.Contains(t) },
+            _ => u,   // a group's first or last row
+        }).ToList();
+        QueueGroupBoxes();
+        AfterTabRows();
+    }
 
     private void RefreshRecent()
     {
@@ -602,11 +671,6 @@ public partial class MainWindow : Window
             .Take(12).Select(r => new RecentRow { Path = r.Path, Opened = r.Opened }).ToList();
         RecentList.ItemsSource = rows;
         EmptyRecent.ItemsSource = rows.Take(6).ToList();
-    }
-
-    private void TabRow_Click(object sender, RoutedEventArgs e)
-    {
-        if ((sender as FrameworkElement)?.DataContext is TabRow row) Activate(row.Tab);
     }
 
     private async void TabClose_Click(object sender, RoutedEventArgs e)
@@ -632,6 +696,7 @@ public partial class MainWindow : Window
         tab.OcrCancel.Cancel();
         _s.Touch(tab.FilePath, tab.CurrentPage);
         _taskbar.Remove(tab);
+        if (GroupOf(tab) is { } group) RememberPairs(group);   // (its group remembers the pair it's in, for Open group)
         var pair = PairOf(tab);
         if (pair != null) _pairs.Remove(pair);
         int idx = _tabs.IndexOf(tab);
@@ -1011,6 +1076,8 @@ public partial class MainWindow : Window
     {
         _peekClose.Stop();
         if (EdgeBars.IsMouseOver) return;
+        // a menu or a dialog opened from a peeking panel: look again once it has gone
+        if (PopupMenu.Current != null || OpenGroupMenu.IsOpen || OwnedWindows.Count > 0) { _peekClose.Start(); return; }
         bool changed = false;
         if (_leftPeek && !LeftPanel.IsMouseOver && !_searchMode && !LeftPanel.IsKeyboardFocusWithin) { _leftPeek = false; changed = true; }
         if (_tabsPeek && !TabsPanel.IsMouseOver) { _tabsPeek = false; changed = true; }
@@ -1029,7 +1096,9 @@ public partial class MainWindow : Window
 
     private void TabsPanel_MouseLeave(object sender, MouseEventArgs e)
     {
-        if (!_tabsPeek || EdgeBars.IsMouseOver || _drag != null) return;
+        if (!_tabsPeek || EdgeBars.IsMouseOver || _drag != null || _boxing) return;
+        // into a menu opened from the panel (a file's or a group's, or Open group's): it goes once that has closed
+        if (PopupMenu.Current != null || OpenGroupMenu.IsOpen) { _peekClose.Stop(); _peekClose.Start(); return; }
         _tabsPeek = false;
         ApplyChrome();
     }
@@ -1845,6 +1914,9 @@ public partial class MainWindow : Window
                Icons.Undo, enabled: tab != null && tab.UndoStack.Count > 0);
         if (!m.Has("lookup")) m.Item("Look up…", Shortcuts.Text("lookup"), LookUp, Icons.LookUp);
         if (tab != null)
+            m.Item(_recognising.Contains(tab) ? "Recognising text…" : "Recognise text", null, async () => await RecogniseText(tab), Icons.Ocr,
+                   enabled: !_recognising.Contains(tab));
+        if (tab != null)
         {
             int p = tab.Viewer.MenuPage >= 0 ? tab.Viewer.MenuPage : tab.CurrentPage;
             bool marked = tab.Bookmarks.Any(b => b.PageIndex == p);
@@ -1854,8 +1926,7 @@ public partial class MainWindow : Window
         m.Item("Save", Shortcuts.Text("save"), async () => { if (tab != null) await Save(tab, false); }, Icons.Save, enabled: tab != null);
         m.Item("Save As…", Shortcuts.Text("saveas"), async () => { if (tab != null) await Save(tab, true); }, Icons.SaveAs, enabled: tab != null);
         m.Item("Print…", Shortcuts.Text("print"), PrintActive, Icons.Print, enabled: tab != null);
-        m.Separator();
-        m.Item("Update request…", null, ReportError, Icons.Report);
+        // (Update request… is in the Settings menu since 3.07)
     }
 
     private void ReportError()
@@ -1931,6 +2002,14 @@ public partial class MainWindow : Window
         }
         if (Toolbar.IsKeyboardFocusWithin && !KeyChord.IsModifier(key)) _typing.Typed();   // the page box
 
+        // after a press in the files pane: Shift+↑/↓ picks the files above or below as well
+        if (_listKeys && !inText && TabsPanel.IsVisible && key is Key.Up or Key.Down && Keyboard.Modifiers == ModifierKeys.Shift)
+        {
+            e.Handled = true;
+            ExtendSelection(key == Key.Up ? -1 : 1);
+            return;
+        }
+
         // Settings → Shortcuts… (in a text box only keys with Ctrl or Alt, or F-keys, and never the page-only ones)
         if (!KeyChord.IsModifier(key) && key != Key.Escape)
         {
@@ -1943,6 +2022,8 @@ public partial class MainWindow : Window
         }
 
         if (key == Key.Escape && PopupMenu.Current != null) { e.Handled = true; PopupMenu.Current.Close(); return; }
+        if (key == Key.Escape && OpenGroupMenu.IsOpen) { e.Handled = true; OpenGroupMenu.IsOpen = false; return; }
+        if (key == Key.Escape && _listKeys && _selected.Count > 0) { e.Handled = true; ClearSelection(); return; }
         if (key == Key.Escape && _radial?.IsOpen == true) { e.Handled = true; CloseRadial(); return; }
         if (key == Key.Escape && _home) { e.Handled = true; SetHome(false); return; }
         if (inText) return;
@@ -2070,6 +2151,7 @@ public partial class MainWindow : Window
     }
 
     private void SettingsUpdate_Click(object sender, RoutedEventArgs e) { SettingsMenu.IsOpen = false; UpdateApp(); }
+    private void SettingsRequest_Click(object sender, RoutedEventArgs e) { SettingsMenu.IsOpen = false; ReportError(); }
 
     private async void OnClosing(object? sender, CancelEventArgs e)
     {
@@ -2095,6 +2177,7 @@ public partial class MainWindow : Window
         _s.SessionFiles = _tabs.Select(t => t.FilePath).ToList();
         _s.SessionActive = _active?.FilePath;
         _s.SessionPairs = _pairs.Select(p => new[] { p.Left.FilePath, p.Right.FilePath }).ToList();
+        foreach (var g in _s.Groups) RememberPairs(g);   // (for Open group, if the files don't all open again by themselves)
         _s.Save();
         _taskbar.Dispose();
     }

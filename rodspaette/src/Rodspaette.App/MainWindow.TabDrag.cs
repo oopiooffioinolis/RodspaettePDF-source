@@ -14,8 +14,12 @@ namespace Rodspaette.App;
 // follows the mouse anywhere in the window, and the rows it passes glide out of its way. Let go over the list and it
 // glides into the gap; over the left or right half of the page (a file that isn't on screen) and it opens there,
 // beside what is on screen (split view); anywhere else and it flies back to its place. One half of a pair's row can
-// be let go over the other half (the two swap sides) or elsewhere in the list (the pair comes apart).
-// The tabs change as soon as it's let go; the list's rows are rebuilt once everything has come to rest.
+// be let go over the other half (the two swap sides) or elsewhere in the list (the pair comes apart). A group's box is
+// a first and a last row around its files: let go between them, a file joins that group; outside them, it's in none.
+// The tabs change as soon as it's let go; the list's rows are rebuilt once everything has come to rest. A row that is
+// one of several picked files carries the others with it (since 3.09): they go to where it's let go, in their order,
+// and the list scrolls while the row is held near its top or bottom. A group's first row lifts the whole group
+// (since 3.12): let go between other rows (outside other groups' boxes) and the group goes there, its files with it.
 public partial class MainWindow
 {
     private static readonly Duration LiftTime = new(TimeSpan.FromMilliseconds(140));
@@ -27,6 +31,7 @@ public partial class MainWindow
     private enum DropAt { Nowhere, List, Swap, Page }
 
     private DocumentTab? _pressedTab;   // pressed, not dragged (yet)
+    private DocGroup? _pressedGroup;    // a group's first row, pressed
     private Point _pressedAt;
     private TabDrag? _drag;             // the drag under way, until it has come to rest
 
@@ -35,7 +40,10 @@ public partial class MainWindow
         public required DocumentTab Tab { get; init; }
         public required SplitPair? Pair { get; init; }          // lifted from this pair's row (one half of it)
         public required List<DocumentTab> Order { get; init; }  // the tabs when it was lifted (to notice one coming or going)
-        public required List<object> Units { get; init; }      // the list's rows then: a DocumentTab or a SplitPair
+        public required List<object> Units { get; init; }      // the list's rows then: a DocumentTab, a SplitPair, a GroupHead or GroupEnd
+        public required List<DocumentTab> Others { get; init; } // the other picked files it carries (in list order)
+        public DocGroup? Group { get; init; }                  // lifted by its first row: a whole group (Tab is one of its files)
+        public int GroupEnd { get; init; }                     // ... and the row its box ends with
         public required int From { get; init; }                // the row it was lifted from
         public required FrameworkElement[] Rows { get; init; }
         public required double[] Tops { get; init; }
@@ -47,7 +55,7 @@ public partial class MainWindow
         public TranslateTransform? OtherShift { get; init; }   // the other half of its pair's row (glides over for a swap)
         public Rect OtherHome { get; init; }
         public double OtherTarget;
-        public required ContentPresenter Ghost { get; init; }  // the lifted row, floating over the window
+        public required FrameworkElement Ghost { get; init; }  // the lifted row, floating over the window
         public required TranslateTransform Move { get; init; }
         public required ScaleTransform Lift { get; init; }
         public required DropShadowEffect Shadow { get; init; }
@@ -66,6 +74,7 @@ public partial class MainWindow
         TabsList.PreviewMouseLeftButtonDown += (_, e) =>
         {
             _pressedTab = _drag == null ? RowAt(e.OriginalSource as DependencyObject)?.Tab : null;   // (while one lands, a press is a plain click)
+            _pressedGroup = _drag == null && _pressedTab == null ? HeadAt(e.OriginalSource as DependencyObject)?.Group : null;
             _pressedAt = e.GetPosition(TabsList);
         };
         TabsList.PreviewMouseMove += (_, e) =>
@@ -74,26 +83,28 @@ public partial class MainWindow
             {
                 // the button came up somewhere we didn't hear about: let go there
                 if (e.LeftButton != MouseButtonState.Pressed) { d.LetGo = true; TabsList.ReleaseMouseCapture(); }
-                else FollowMouse(d, e);
+                else FollowMouse(d);
                 e.Handled = true;
                 return;
             }
-            if (_pressedTab is not { } tab) return;
-            if (e.LeftButton != MouseButtonState.Pressed) { _pressedTab = null; return; }
+            if (_pressedTab == null && _pressedGroup == null) return;
+            if (e.LeftButton != MouseButtonState.Pressed) { _pressedTab = null; _pressedGroup = null; return; }
             if ((e.GetPosition(TabsList) - _pressedAt).Length < 6) return;
+            var (tab, group) = (_pressedTab, _pressedGroup);
             _pressedTab = null;
+            _pressedGroup = null;
             // Takes the press from the row's button, so letting go doesn't open or close a tab. The button's
             // LostMouseCapture bubbles up to TabsList as this happens, so the drag must only exist once the capture
             // is ours (in 2.05 that bubbled event ended the drag at once and left TabsList holding the mouse for good).
             if (!TabsList.CaptureMouse()) return;
-            if (!LiftTab(tab)) { TabsList.ReleaseMouseCapture(); return; }
-            FollowMouse(_drag!, e);
+            if (!(group != null ? LiftGroup(group) : LiftTab(tab!))) { TabsList.ReleaseMouseCapture(); return; }
+            FollowMouse(_drag!);
             e.Handled = true;
         };
         TabsList.PreviewMouseLeftButtonUp += (_, e) =>
         {
             if (_drag is { Landing: false } d) { e.Handled = true; d.LetGo = true; TabsList.ReleaseMouseCapture(); }
-            else _pressedTab = null;
+            else { _pressedTab = null; _pressedGroup = null; }
         };
         TabsList.LostMouseCapture += (_, e) =>
         {
@@ -132,26 +143,21 @@ public partial class MainWindow
     {
         BuildTabRows();   // rows matching the tabs as they are now
         TabsList.UpdateLayout();
-        var units = TabUnits();
+        var units = ShownUnits();
         var pair = PairOf(tab);
         int from = units.IndexOf(pair != null ? pair : tab);
         int n = units.Count;
-        if (from < 0) return false;
-        var rows = new FrameworkElement[n];
-        var tops = new double[n];
-        var heights = new double[n];
-        var shifts = new TranslateTransform[n];
-        for (int i = 0; i < n; i++)
-        {
-            if (TabsList.ItemContainerGenerator.ContainerFromIndex(i) is not FrameworkElement row) return false;
-            rows[i] = row;
-            tops[i] = row.TranslatePoint(new Point(0, 0), TabsList).Y;
-            heights[i] = row.ActualHeight;
-        }
+        if (from < 0 || MeasureRows(n) is not { } measured) return false;
+        var (rows, tops, heights, shifts) = measured;
         var source = pair == null ? rows[from] : FindHalf(rows[from], tab);
         var other = pair == null ? null : FindHalf(rows[from], pair.Other(tab));
         if (source == null || (pair != null && other == null)) return false;
-        for (int i = 0; i < n; i++) rows[i].RenderTransform = shifts[i] = new TranslateTransform();
+        // one of several picked files: the others go with it (their rows fade while it's away); a file that isn't
+        // picked goes on its own, and the picking ends
+        var others = _selected.Count > 1 && _selected.Contains(tab) ? _tabs.Where(t => t != tab && _selected.Contains(t)).ToList() : new List<DocumentTab>();
+        if (others.Count == 0 && _selected.Count > 0) ClearSelection();
+        foreach (var t in others)
+            if (RowOf(t, units, rows) is { } r) r.Opacity = 0.35;
         TranslateTransform? otherShift = null;
         if (other != null) other.RenderTransform = otherShift = new TranslateTransform();
 
@@ -161,7 +167,7 @@ public partial class MainWindow
         var shadow = new DropShadowEffect { Color = Colors.Black, Direction = 270, ShadowDepth = 4, BlurRadius = 16, Opacity = 0 };
         var ghost = new ContentPresenter
         {
-            Content = new TabRow { Tab = tab, Dragged = true },
+            Content = new TabRow { Tab = tab, Dragged = true, Count = others.Count > 0 ? $"{others.Count + 1}" : null },
             ContentTemplate = (DataTemplate)TabsList.FindResource(new DataTemplateKey(typeof(TabRow))),
             Width = home.Width,
             RenderTransformOrigin = new Point(0.5, 0.5),
@@ -172,7 +178,7 @@ public partial class MainWindow
         source.Opacity = 0;   // its place, empty while it's away
         _drag = new TabDrag
         {
-            Tab = tab, Pair = pair, Order = _tabs.ToList(), Units = units, From = from,
+            Tab = tab, Pair = pair, Order = _tabs.ToList(), Units = units, Others = others, From = from,
             Rows = rows, Tops = tops, Heights = heights, Shifts = shifts, Targets = new double[n],
             Source = source, OtherShift = otherShift,
             OtherHome = other == null ? Rect.Empty : new Rect(other.TranslatePoint(new Point(0, 0), DragLayer), other.RenderSize),
@@ -182,17 +188,136 @@ public partial class MainWindow
         Ease(lift, ScaleTransform.ScaleXProperty, LiftScale, LiftTime);
         Ease(lift, ScaleTransform.ScaleYProperty, LiftScale, LiftTime);
         Ease(shadow, DropShadowEffect.OpacityProperty, 0.3, LiftTime);
+        FollowRowsWithBoxes(true);   // group boxes stretch and shrink with the rows gliding about in them
+        EdgeScroll(true);
         return true;
+    }
+
+    /// <summary>Where every row of the list is, each with a fresh shift for gliding out of the way.</summary>
+    private (FrameworkElement[] rows, double[] tops, double[] heights, TranslateTransform[] shifts)? MeasureRows(int n)
+    {
+        var rows = new FrameworkElement[n];
+        var tops = new double[n];
+        var heights = new double[n];
+        var shifts = new TranslateTransform[n];
+        for (int i = 0; i < n; i++)
+        {
+            if (TabsList.ItemContainerGenerator.ContainerFromIndex(i) is not FrameworkElement row) return null;
+            rows[i] = row;
+            tops[i] = row.TranslatePoint(new Point(0, 0), TabsList).Y;
+            heights[i] = row.ActualHeight;
+        }
+        for (int i = 0; i < n; i++) rows[i].RenderTransform = shifts[i] = new TranslateTransform();
+        return (rows, tops, heights, shifts);
+    }
+
+    /// <summary>Lifts a whole group by its first row: a copy of its first row, in its box's colour, floats over the
+    /// window, and its files' rows fade where they are until it lands.</summary>
+    private bool LiftGroup(DocGroup group)
+    {
+        BuildTabRows();
+        TabsList.UpdateLayout();
+        var units = ShownUnits();
+        int from = units.FindIndex(u => u is GroupHead h && h.Group == group);
+        if (from < 0) return false;
+        int end = units.FindIndex(from + 1, u => u is GroupEnd);
+        var files = _tabs.Where(t => GroupOf(t) == group).ToList();
+        int n = units.Count;
+        if (end < 0 || files.Count == 0 || MeasureRows(n) is not { } measured) return false;
+        var (rows, tops, heights, shifts) = measured;
+        var source = rows[from];
+        for (int i = from + 1; i <= end; i++) rows[i].Opacity = 0.35;
+        if (_boxes.TryGetValue(group, out var box)) box.Opacity = 0.35;
+
+        var home = new Rect(source.TranslatePoint(new Point(0, 0), DragLayer), source.RenderSize);
+        var lift = new ScaleTransform(1, 1);
+        var move = new TranslateTransform(home.X, home.Y);
+        var shadow = new DropShadowEffect { Color = Colors.Black, Direction = 270, ShadowDepth = 4, BlurRadius = 16, Opacity = 0 };
+        var under = (Theme.GetBrush("Card") as SolidColorBrush)?.Color ?? Colors.White;
+        var tint = ((SolidColorBrush)GroupBrush(group.Color, 0xFF)).Color;
+        Color Mix(double a) => Color.FromRgb((byte)(under.R + (tint.R - under.R) * a), (byte)(under.G + (tint.G - under.G) * a), (byte)(under.B + (tint.B - under.B) * a));
+        var ghost = new Border
+        {
+            Child = new ContentPresenter
+            {
+                Content = (GroupHead)units[from],
+                ContentTemplate = (DataTemplate)TabsList.FindResource(new DataTemplateKey(typeof(GroupHead))),
+            },
+            Background = new SolidColorBrush(Mix(0.22)),   // (solid: what it passes over doesn't show through)
+            BorderBrush = GroupBrush(group.Color, 0x80),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(11),
+            Width = home.Width,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = new TransformGroup { Children = { lift, move } },
+            Effect = shadow,
+        };
+        DragLayer.Children.Add(ghost);
+        source.Opacity = 0;
+        _drag = new TabDrag
+        {
+            Tab = files[0], Pair = null, Order = _tabs.ToList(), Units = units, Others = new List<DocumentTab>(), From = from,
+            Group = group, GroupEnd = end,
+            Rows = rows, Tops = tops, Heights = heights, Shifts = shifts, Targets = new double[n],
+            Source = source, OtherShift = null, OtherHome = Rect.Empty,
+            Ghost = ghost, Move = move, Lift = lift, Shadow = shadow,
+            Grip = TabsList.TranslatePoint(_pressedAt, DragLayer) - home.TopLeft, Home = home, To = from,
+        };
+        Ease(lift, ScaleTransform.ScaleXProperty, LiftScale, LiftTime);
+        Ease(lift, ScaleTransform.ScaleYProperty, LiftScale, LiftTime);
+        Ease(shadow, DropShadowEffect.OpacityProperty, 0.3, LiftTime);
+        FollowRowsWithBoxes(true);
+        EdgeScroll(true);
+        return true;
+    }
+
+    /// <summary>Where a lifted group would go, as a gap in the list: never inside another group's box (it goes to the
+    /// nearer end of that box), and inside its own rows it stays where it is.</summary>
+    private static int GroupGap(TabDrag d, int to)
+    {
+        int gap = to < d.From ? to : to + 1;   // just before this row of d.Units
+        if (gap > d.From && gap <= d.GroupEnd + 1) return d.From;
+        if (GroupAt(d.Units, gap) is { } inside)
+        {
+            int head = d.Units.FindLastIndex(gap - 1, u => u is GroupHead h && h.Group == inside);
+            int end = d.Units.FindIndex(gap, u => u is GroupEnd e && e.Group == inside);
+            if (head >= 0 && end >= 0) gap = gap - head <= end + 1 - gap ? head : end + 1;
+            if (gap > d.From && gap <= d.GroupEnd + 1) return d.From;
+        }
+        return gap > d.From ? gap - 1 : gap;
+    }
+
+    /// <summary>A lifted group let go: its rows (first, files, last) go to the gap, together.</summary>
+    private void MoveGroup(TabDrag d)
+    {
+        int gap = d.To < d.From ? d.To : d.To + 1;
+        var run = d.Units.GetRange(d.From, d.GroupEnd - d.From + 1);
+        var units = d.Units.ToList();
+        units.RemoveRange(d.From, run.Count);
+        units.InsertRange(gap > d.GroupEnd ? gap - run.Count : gap, run);
+        SetTabOrder(units);
+        SyncGroupOrder();
+    }
+
+    /// <summary>The row, or the half of a pair's row, that shows <paramref name="tab"/>.</summary>
+    private static FrameworkElement? RowOf(DocumentTab tab, List<object> units, FrameworkElement[] rows)
+    {
+        for (int i = 0; i < units.Count; i++)
+        {
+            if (units[i] == tab) return rows[i];
+            if (units[i] is SplitPair p && p.Has(tab)) return FindHalf(rows[i], tab);
+        }
+        return null;
     }
 
     /// <summary>The lifted row follows the mouse; the rows make room where it would land, and the page shows the half
     /// it would open on.</summary>
-    private void FollowMouse(TabDrag d, MouseEventArgs e)
+    private void FollowMouse(TabDrag d)
     {
-        var m = e.GetPosition(DragLayer);
+        var m = Mouse.GetPosition(DragLayer);
         d.Move.X = m.X - d.Grip.X;
         d.Move.Y = m.Y - d.Grip.Y;
-        (d.At, d.To, d.LeftSide) = DropTarget(d, e);
+        (d.At, d.To, d.LeftSide) = DropTarget(d);
         for (int i = 0; i < d.Rows.Length; i++) Glide(d, i, d.At == DropAt.List ? GapShift(d, i) : 0, GlideTime);
         MakeRoom(d, d.At == DropAt.List && d.Pair != null ? d.H : 0, GlideTime);
         GlideOther(d, d.At == DropAt.Swap ? d.Home.X - d.OtherHome.X : 0, GlideTime);
@@ -209,12 +334,20 @@ public partial class MainWindow
     }
 
     /// <summary>Where the lifted row would go if let go now.</summary>
-    private (DropAt, int, bool) DropTarget(TabDrag d, MouseEventArgs e)
+    private (DropAt, int, bool) DropTarget(TabDrag d)
     {
         int n = d.Rows.Length;
-        var p = e.GetPosition(TabsList);
+        var p = Mouse.GetPosition(TabsList);
         double middle = p.Y - d.Grip.Y + d.Home.Height / 2;   // the lifted row's middle
         double top = d.Tops[0], bottom = d.Tops[n - 1] + d.Heights[n - 1];
+        // a place scrolled out of sight isn't one: held a little above or below what's in sight (where the list
+        // scrolls), it's the nearest place in sight
+        var near = Mouse.GetPosition(FilesScroll);
+        if (near.Y >= -EdgeReach && near.Y <= FilesScroll.ActualHeight + EdgeReach)
+        {
+            double seen = FilesScroll.TranslatePoint(new Point(0, 0), TabsList).Y;   // the top of what's in sight
+            middle = Math.Clamp(middle, seen + d.H / 2, Math.Max(seen + d.H / 2, seen + FilesScroll.ActualHeight - d.H / 2));
+        }
         if (p.X >= -ListSlop && p.X <= TabsList.ActualWidth + ListSlop && middle >= top - d.H / 2 && middle <= bottom + d.H / 2)
         {
             if (d.Pair != null)
@@ -223,8 +356,9 @@ public partial class MainWindow
                 if (middle >= rowTop && middle < rowTop + d.Heights[d.From])
                 {
                     // over its own pair's row: over the other half the two swap sides; over its own half it stays put
+                    // (carrying other picked files, it stays put either way)
                     bool overLeft = p.X < TabsList.ActualWidth / 2;
-                    return (overLeft == (d.Pair.Left == d.Tab) ? DropAt.Nowhere : DropAt.Swap, d.From, false);
+                    return (overLeft == (d.Pair.Left == d.Tab) || d.Others.Count > 0 ? DropAt.Nowhere : DropAt.Swap, d.From, false);
                 }
                 int at = 0;
                 while (at < n && d.Tops[at] + d.Heights[at] / 2 < middle) at++;
@@ -237,38 +371,48 @@ public partial class MainWindow
                 double rowMiddle = d.Tops[i] + d.Heights[i] / 2;
                 if (i < d.From ? middle < rowMiddle : middle > rowMiddle) to += i < d.From ? -1 : 1;
             }
+            if (d.Group != null) to = GroupGap(d, to);
             return (DropAt.List, to, false);
         }
-        // over the page: a file that isn't on screen opens on the half under the mouse
-        if (_active != null && !_home && !IsShown(d.Tab) && !MouseIsOver(TabsPanel, e))
+        // over the page: a file that isn't on screen opens on the half under the mouse (not several at once)
+        if (_active != null && !_home && !IsShown(d.Tab) && d.Others.Count == 0 && d.Group == null && !MouseIsOver(TabsPanel))
         {
-            var v = e.GetPosition(ViewerHost);
+            var v = Mouse.GetPosition(ViewerHost);
             if (v.X >= 0 && v.Y >= 0 && v.X < ViewerHost.ActualWidth && v.Y < ViewerHost.ActualHeight)
                 return (DropAt.Page, d.From, v.X < ViewerHost.ActualWidth / 2);
         }
         return (DropAt.Nowhere, d.From, false);
     }
 
-    private static bool MouseIsOver(FrameworkElement el, MouseEventArgs e) =>
-        el.IsVisible && new Rect(el.RenderSize).Contains(e.GetPosition(el));
+    private static bool MouseIsOver(FrameworkElement el) =>
+        el.IsVisible && new Rect(el.RenderSize).Contains(Mouse.GetPosition(el));
 
     /// <summary>Let go: the tabs change right away (the rows are rebuilt once everything has come to rest), and
     /// everything glides there: the lifted row into its gap or back to its place, or into the page it opened on.</summary>
     private void LandTab(TabDrag d)
     {
         d.Landing = true;
+        EdgeScroll(false);
         ShowSplitPreview(null);
         int n = d.Rows.Length;
         if (d.At == DropAt.List && d.Pair == null && d.To == d.From) d.At = DropAt.Nowhere;
         double pageShift = 0;   // let go over the page: the rows under its row close up (-) or make room for one (+)
         switch (d.At)
         {
+            case DropAt.List when d.Group != null:
+                MoveGroup(d);
+                break;
+            case DropAt.List when d.Others.Count > 0:
+                MoveSelection(d);
+                break;
             case DropAt.List when d.Pair == null:
             {
                 var units = d.Units.ToList();
                 units.RemoveAt(d.From);
                 units.Insert(d.To, d.Tab);
+                SetGroup(d.Tab, GroupAt(units, d.To));   // in a group's box, or out of it
                 SetTabOrder(units);
+                SyncGroupOrder();
                 break;
             }
             case DropAt.List:
@@ -334,7 +478,9 @@ public partial class MainWindow
         var units = d.Units.ToList();
         units[d.From] = stays;
         units.Insert(d.To, d.Tab);
+        SetGroup(d.Tab, GroupAt(units, d.To));
         SetTabOrder(units);
+        SyncGroupOrder();
         if (!shown) return;
         ShowView(stays);
         if (_active != stays) Activate(stays);
@@ -344,16 +490,93 @@ public partial class MainWindow
     private void FinishTabDrag()
     {
         if (_drag is not { } d) return;
+        var rest = RowsAtRest(d);
+        double restHeight = TabsList.ActualHeight + TabsList.Margin.Bottom;
         EndTabDrag(d);
         BuildTabRows();
+        GlideRowsFrom(rest, restHeight);
         _taskbar.Reorder(_tabs);
         // a peeking tabs panel that the mouse has left goes away now
         if (_tabsPeek && !TabsPanel.IsMouseOver && !EdgeBars.IsMouseOver) { _tabsPeek = false; ApplyChrome(); }
     }
 
+    /// <summary>What a row of the list shows, to find it again among fresh rows: its file (a pair's row: either of its
+    /// two files), or which group's first or last row it is.</summary>
+    private static object[] RowKeys(object item) => item switch
+    {
+        TabRow r => new object[] { r.Tab },
+        PairRow p => new object[] { p.Pair.Left, p.Pair.Right },
+        GroupHead h => new object[] { (h.Group, true) },
+        GroupEnd e => new object[] { (e.Group, false) },
+        LooseHead => new object[] { "loose" },
+        _ => Array.Empty<object>(),
+    };
+
+    /// <summary>Where each row is now (its top in the list, wherever it has glided). After a drag, the lifted file is
+    /// where it has just landed.</summary>
+    private Dictionary<object, double> RowsAtRest(TabDrag? d)
+    {
+        object? lifted = d == null ? null : d.Group != null ? (d.Group, true) : d.Tab;
+        var at = new Dictionary<object, double>();
+        for (int i = 0; i < TabsList.Items.Count; i++)
+        {
+            if (TabsList.ItemContainerGenerator.ContainerFromIndex(i) is not FrameworkElement row) continue;
+            double top = row.TranslatePoint(new Point(0, 0), TabsList).Y;
+            foreach (var key in RowKeys(TabsList.Items[i]))
+                if (!Equals(key, lifted)) at[key] = top;
+        }
+        if (lifted != null && d!.At != DropAt.Page) at[lifted] = DragLayer.TranslatePoint(new Point(0, d.Move.Y), TabsList).Y;
+        return at;
+    }
+
+    /// <summary>The fresh rows start where the old ones came to rest and glide to their places, so nothing jumps when the
+    /// list is rebuilt: when a group's box loses its last open file, say, it goes, and the rows under it close up.</summary>
+    private void GlideRowsFrom(Dictionary<object, double> rest, double restHeight)
+    {
+        TabsList.UpdateLayout();
+        bool moved = false;
+        for (int i = 0; i < TabsList.Items.Count; i++)
+        {
+            if (TabsList.ItemContainerGenerator.ContainerFromIndex(i) is not FrameworkElement row) continue;
+            double? was = null;
+            foreach (var key in RowKeys(TabsList.Items[i]))
+                if (rest.TryGetValue(key, out var t)) { was = t; break; }
+            if (was is not double top)
+            {
+                // a row that wasn't there (a new group's first or last row): it fades in
+                if (rest.Count > 0) row.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, GlideTime));
+                continue;
+            }
+            double off = top - row.TranslatePoint(new Point(0, 0), TabsList).Y;
+            if (Math.Abs(off) < 0.5) continue;
+            var shift = new TranslateTransform(0, off);
+            row.RenderTransform = shift;
+            Ease(shift, TranslateTransform.YProperty, 0, GlideTime);
+            moved = true;
+        }
+        double room = restHeight - TabsList.ActualHeight;   // what's under the list moves along with the rows
+        if (Math.Abs(room) >= 0.5)
+        {
+            TabsList.BeginAnimation(FrameworkElement.MarginProperty, new ThicknessAnimation(new Thickness(0, 0, 0, room), new Thickness(0), GlideTime)
+                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            moved = true;
+        }
+        if (!moved) return;
+        FollowRowsWithBoxes(true);   // (the boxes go with the rows)
+        int glide = ++_glides;
+        var stop = new System.Windows.Threading.DispatcherTimer { Interval = GlideTime.TimeSpan + TimeSpan.FromMilliseconds(40) };
+        stop.Tick += (_, _) => { stop.Stop(); if (_drag == null && glide == _glides) FollowRowsWithBoxes(false); };
+        stop.Start();
+    }
+
+    private int _glides;   // (the latest glide stops the boxes following the rows)
+
     private void EndTabDrag(TabDrag d)
     {
         _drag = null;
+        if (d.Group != null && _boxes.TryGetValue(d.Group, out var box)) box.Opacity = 1;
+        EdgeScroll(false);
+        FollowRowsWithBoxes(false);
         DragLayer.Children.Remove(d.Ghost);
         TabsList.BeginAnimation(FrameworkElement.MarginProperty, null);
         TabsList.Margin = new Thickness(0);

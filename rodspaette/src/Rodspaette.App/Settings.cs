@@ -14,6 +14,17 @@ public sealed class RecentFile
     public DateTime Opened { get; set; }
 }
 
+/// <summary>A named, coloured set of files, kept between sessions: shown as one box in the tabs list, and opened or
+/// closed all at once. A file is in one group at most.</summary>
+public sealed class DocGroup
+{
+    public string Name { get; set; } = "Group";
+    public string Color { get; set; } = "#F5B841";
+    public List<string> Files { get; set; } = new();   // full paths, in the order they're listed
+    public List<string[]> Pairs { get; set; } = new();  // its files shown side by side (left, right), to show so again when it opens
+    public bool Has(string path) => Files.Any(f => string.Equals(f, path, StringComparison.OrdinalIgnoreCase));
+}
+
 public sealed class AppSettings
 {
     public AppTheme Theme { get; set; } = AppTheme.Light;
@@ -25,6 +36,7 @@ public sealed class AppSettings
     public List<string> SessionFiles { get; set; } = new();
     public string? SessionActive { get; set; }   // up, right, down, left; null = defaults
     public List<string[]> SessionPairs { get; set; } = new();   // files open side by side (left, right)
+    public List<DocGroup> Groups { get; set; } = new();   // the tabs list's groups, open or closed
     public List<RecentFile> Recent { get; set; } = new();
     public double WinLeft { get; set; } = double.NaN;
     public double WinTop { get; set; } = double.NaN;
@@ -38,6 +50,7 @@ public sealed class AppSettings
     public Dictionary<string, string>? Shortcuts { get; set; }   // Settings → Shortcuts…: changed keys only ("" = none)
     public bool Maximized { get; set; } = true;
     public bool TabsPinned { get; set; }
+    public bool CollapseInactive { get; set; }                // the switch beside OPEN TABS: groups that aren't active fold up
     public bool LeftPanelVisible { get; set; }   // left panel pinned
     public int LayoutVersion { get; set; } = 2;
     public double ToolbarX { get; set; }
@@ -84,6 +97,8 @@ public sealed class AppSettings
                     var defaults = new AppSettings().ToolColors;
                     foreach (var kv in defaults) if (!s.ToolColors.ContainsKey(kv.Key)) s.ToolColors[kv.Key] = kv.Value;
                     if (s.LayoutVersion < 2) { s.LeftPanelVisible = false; s.TabsPinned = false; s.LayoutVersion = 2; }
+                    s.Groups = s.Groups?.Where(g => g is { Files.Count: > 0 }).ToList() ?? new();   // (a group with no files left goes)
+                    foreach (var g in s.Groups) g.Pairs ??= new();
                     return s;
                 }
             }

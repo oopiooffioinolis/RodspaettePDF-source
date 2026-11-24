@@ -190,6 +190,65 @@ public sealed unsafe class PdfDocument : IDisposable
     // ------------------------------------------------------------------ text
 
     public void SetOcrText(int index, PageText text) => _ocrTexts[index] = text;
+
+    /// <summary>
+    /// Writes recognised words into the page as invisible text (text render mode 3, as scanners' "searchable PDF" do):
+    /// the file itself then has a text layer, which any reader can select and search, and the page no longer needs
+    /// recognising (NeedsOcr is false). Each word is set in Helvetica along its box's baseline (on a turned page too),
+    /// stretched to the box's width. Characters Helvetica can't encode (outside Western European) are left out.
+    /// Returns how many words went in.
+    /// </summary>
+    public int AddInvisibleText(int index, IReadOnlyList<OcrWord> words)
+    {
+        var entry = GetPage(index);
+        var t = GetTransform(index);
+        IntPtr font = Pdfium.FPDFText_LoadStandardFont(_doc, "Helvetica");
+        if (font == IntPtr.Zero) throw new PdfOpenException("The text layer's font could not be loaded.");
+        int added = 0;
+        try
+        {
+            foreach (var w in words)
+            {
+                if (string.IsNullOrWhiteSpace(w.Text)) continue;
+                var r = w.Box;
+                // the box's corners on the page: along the bottom edge (the baseline's way) and up its left side
+                var (x0, y0) = t.ViewToPdf(r.X, r.Bottom);
+                var (x1, y1) = t.ViewToPdf(r.Right, r.Bottom);
+                var (x2, y2) = t.ViewToPdf(r.X, r.Y);
+                double bx = x1 - x0, by = y1 - y0, length = Math.Sqrt(bx * bx + by * by);
+                double ux = x2 - x0, uy = y2 - y0, height = Math.Sqrt(ux * ux + uy * uy);
+                if (length < 0.5 || height < 0.5) continue;
+                IntPtr obj = Pdfium.FPDFPageObj_CreateTextObj(_doc, font, (float)height);
+                if (obj == IntPtr.Zero) continue;
+                if (Pdfium.FPDFText_SetText(obj, w.Text.Trim()) == 0 ||
+                    Pdfium.FPDFTextObj_SetTextRenderMode(obj, Pdfium.FPDF_TEXTRENDERMODE_INVISIBLE) == 0 ||
+                    Pdfium.FPDFPageObj_GetBounds(obj, out float l, out _, out float rr, out _) == 0 || rr - l < 0.01f)
+                {
+                    Pdfium.FPDFPageObj_Destroy(obj);
+                    continue;
+                }
+                double stretch = length / (rr - l);
+                // x along the baseline (stretched to the word's width), y up the box; the baseline sits a fifth of
+                // the box up from its bottom (room for descenders)
+                Pdfium.FPDFPageObj_Transform(obj, stretch * bx / length, stretch * by / length, ux / height, uy / height,
+                    x0 + 0.2 * ux - stretch * l * bx / length, y0 + 0.2 * uy - stretch * l * by / length);
+                Pdfium.FPDFPage_InsertObject(entry.Page, obj);
+                added++;
+            }
+            if (added > 0 && Pdfium.FPDFPage_GenerateContent(entry.Page) == 0)
+                throw new IOException("The page's text layer could not be written.");
+        }
+        finally { Pdfium.FPDFFont_Close(font); }
+        if (added > 0)
+        {
+            // the page's text is read again (now from the file's own layer), and its recognised copy isn't needed
+            if (entry.Text != IntPtr.Zero) { Pdfium.FPDFText_ClosePage(entry.Text); entry.Text = IntPtr.Zero; }
+            _texts[index] = null;
+            _ocrTexts[index] = null;
+            Touch(index);
+        }
+        return added;
+    }
     public bool HasOcrText(int index) => _ocrTexts[index] != null;
 
     /// <summary>The page's characters with boxes. Falls back to OCR text for scanned pages when available.</summary>

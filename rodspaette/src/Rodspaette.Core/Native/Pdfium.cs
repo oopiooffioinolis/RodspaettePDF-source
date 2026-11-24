@@ -55,6 +55,21 @@ internal static unsafe partial class Pdfium
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr FPDFPage_GetObject(IntPtr page, int index);
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int FPDFPageObj_GetType(IntPtr pageObject);
 
+    // ---------- page content: the recognised text layer (invisible text over a scan) ----------
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern IntPtr FPDFText_LoadStandardFont(IntPtr document, [MarshalAs(UnmanagedType.LPStr)] string font);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern void FPDFFont_Close(IntPtr font);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr FPDFPageObj_CreateTextObj(IntPtr document, IntPtr font, float fontSize);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+    public static extern int FPDFText_SetText(IntPtr textObject, [MarshalAs(UnmanagedType.LPWStr)] string text);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int FPDFTextObj_SetTextRenderMode(IntPtr textObject, int renderMode);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int FPDFPageObj_GetBounds(IntPtr pageObject, out float left, out float bottom, out float right, out float top);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern void FPDFPageObj_Transform(IntPtr pageObject, double a, double b, double c, double d, double e, double f);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern void FPDFPage_InsertObject(IntPtr page, IntPtr pageObject);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern void FPDFPageObj_Destroy(IntPtr pageObject);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int FPDFPage_GenerateContent(IntPtr page);
+    public const int FPDF_TEXTRENDERMODE_INVISIBLE = 3;
+
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     public static extern int FPDF_DeviceToPage(IntPtr page, int startX, int startY, int sizeX, int sizeY, int rotate,
         int deviceX, int deviceY, out double pageX, out double pageY);

@@ -442,6 +442,16 @@ public sealed class PdfViewer : Grid
         ScheduleRender();
     }
 
+    /// <summary>The file goes to sleep (its group isn't the active one): every page drawn is let go. Reload draws them
+    /// again, at the same place.</summary>
+    public void Release()
+    {
+        CancelEditor();
+        foreach (var el in _live.Values.ToList()) DropPage(el);
+        _selectedAnnot = null;
+        ClearSelection();
+    }
+
     /// <summary>The document was reloaded (after save): rebuild everything at the same position.</summary>
     public void Reload()
     {
@@ -779,7 +789,14 @@ public sealed class PdfViewer : Grid
         if (text.IsEmpty)
         {
             ClearSelection();
-            if (_tool != Tool.Select) Hint?.Invoke(_tab.Doc.HasOcrText(el.Index) || !text.FromOcr ? "There is no text on this part of the page." : "Recognising text on this page…");
+            if (_tool != Tool.Select)
+            {
+                // a scan whose text hasn't been recognised: say how to get it (recognition runs only when asked for)
+                var doc = _tab.Doc;
+                int page = el.Index;
+                bool scan = !doc.HasOcrText(page) && await PdfWorker.Shared.Run(() => { try { return doc.NeedsOcr(page); } catch { return false; } });
+                Hint?.Invoke(scan ? "No text on this scanned page yet: right-click → Recognise text" : "There is no text on this part of the page.");
+            }
             return;
         }
         int idx = text.HitTest(vp.X, vp.Y);

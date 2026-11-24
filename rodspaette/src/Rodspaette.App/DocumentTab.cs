@@ -59,9 +59,33 @@ public sealed class DocumentTab : INotifyPropertyChanged
         {
             var s = LabelTexts != null ? $"Page {LabelOf(CurrentPage)} ({CurrentPage + 1} of {Doc.PageCount})" : $"Page {CurrentPage + 1} of {Doc.PageCount}";
             if (Dirty) s += " · edited";
+            if (Missing) s += " · file not found";
+            else if (Asleep) s += " · not loaded";
             if (!string.IsNullOrEmpty(OcrStatus)) s += " · " + OcrStatus;
             return s;
         }
+    }
+
+    /// <summary>Not loaded (since 3.12): its group isn't the active one, so its PDF has been let go. Doc is then a closed
+    /// shell that still knows its page count and page sizes, and nothing that needs the PDF itself may use it.</summary>
+    public bool Asleep { get; private set; }
+    /// <summary>Asleep, and its file couldn't be opened again (moved, renamed or deleted since).</summary>
+    public bool Missing { get; set; }
+    public double LoadedOpacity => Asleep ? 0.55 : 1;
+
+    public void Sleep()
+    {
+        Asleep = true;
+        Changed(nameof(Asleep)); Changed(nameof(Meta)); Changed(nameof(LoadedOpacity));
+    }
+
+    /// <summary>Loaded again, with a freshly opened copy of its file.</summary>
+    public void Wake(PdfDocument doc)
+    {
+        ReplaceDocument(doc, FilePath);
+        Asleep = false;
+        Missing = false;
+        Changed(nameof(Asleep)); Changed(nameof(Meta)); Changed(nameof(LoadedOpacity));
     }
 
     public IntPtr ProxyHwnd { get; set; }

@@ -38,14 +38,25 @@ public partial class MainWindow
 
     private IEnumerable<PdfViewer> ShownViewers() => DocArea.Children.OfType<PdfViewer>();
 
-    /// <summary>The rows of the tabs list, in order: a file of its own (a DocumentTab) or a pair (a SplitPair).</summary>
+    /// <summary>The rows of the tabs list, in order: a file of its own (a DocumentTab), a pair (a SplitPair), and for each
+    /// group with files open, its first and last rows (GroupHead, GroupEnd) around them, where its first file is.</summary>
     private List<object> TabUnits()
     {
-        var units = new List<object>();
+        var plain = new List<object>();   // files and pairs, in tab order
         foreach (var t in _tabs)
         {
-            if (PairOf(t) is { } p) { if (!units.Contains(p)) units.Add(p); }
-            else units.Add(t);
+            if (PairOf(t) is { } p) { if (!plain.Contains(p)) plain.Add(p); }
+            else plain.Add(t);
+        }
+        var units = new List<object>();
+        var listed = new HashSet<DocGroup>();
+        foreach (var u in plain)
+        {
+            if (UnitGroup(u) is not { } g) { units.Add(u); continue; }
+            if (!listed.Add(g)) continue;   // (already listed with its group)
+            units.Add(new GroupHead { Group = g, Open = _tabs.Count(t => GroupOf(t) == g) });
+            units.AddRange(plain.Where(x => UnitGroup(x) == g));
+            units.Add(new GroupEnd { Group = g });
         }
         return units;
     }
@@ -54,15 +65,24 @@ public partial class MainWindow
     private void SetTabOrder(IEnumerable<object> units)
     {
         var order = new List<DocumentTab>();
-        foreach (var u in units)
-            if (u is SplitPair p) { order.Add(p.Left); order.Add(p.Right); }
-            else if (u is DocumentTab t) order.Add(t);
+        void Add(object u)
+        {
+            switch (u)
+            {
+                case SplitPair p: order.Add(p.Left); order.Add(p.Right); break;
+                case DocumentTab t: order.Add(t); break;
+                case GroupHead { Hidden: { } folded }: foreach (var x in folded) Add(x); break;   // (a folded-up group's files)
+                case LooseHead loose: foreach (var x in loose.Hidden) Add(x); break;             // (the folded files in no group)
+            }
+        }
+        foreach (var u in units) Add(u);
         if (order.Count != _tabs.Count || order.Distinct().Count() != order.Count || order.Except(_tabs).Any()) return;   // (can't happen)
         _tabs.Clear();
         _tabs.AddRange(order);
     }
 
-    /// <summary>Keeps each pair together in the tabs list, left file first, where the pair's first file was.</summary>
+    /// <summary>Keeps each pair together in the tabs list, left file first, where the pair's first file was, and each
+    /// group's open files together where its first one was.</summary>
     private void KeepPairsTogether() => SetTabOrder(TabUnits());
 
     private bool _pairsComingBack;   // RestorePairs at launch
@@ -74,6 +94,7 @@ public partial class MainWindow
     {
         var pair = PairOf(tab);
         var want = pair != null ? new[] { pair.Left, pair.Right } : new[] { tab };
+        foreach (var t in want) WakeNow(t);   // (never draw a file that isn't loaded)
         var resized = want.Select(t => t.Viewer).Where(v => v.InHalf != (pair != null)).ToList();
         foreach (var v in resized) v.KeepPlace(DocArea.ActualWidth, atTop: _pairsComingBack);
         foreach (var v in ShownViewers().ToList())
@@ -174,6 +195,7 @@ public partial class MainWindow
         if (_split is { } pair)
         {
             var replaced = left ? pair.Left : pair.Right;
+            SetGroup(tab, GroupOf(pair.Other(replaced)));   // (a pair's files are in the same group: the one staying's)
             if (left) pair.Left = tab; else pair.Right = tab;
             if (old != null) units.Insert(from + 1, replaced);
             else units[from] = replaced;
@@ -181,12 +203,14 @@ public partial class MainWindow
         else
         {
             var shown = _active;
+            SetGroup(tab, GroupOf(shown));   // (it joins the file on screen in its row, and in its group or none)
             var p = new SplitPair(left ? tab : shown, left ? shown : tab);
             if (old == null) units.RemoveAt(from);
             units[units.IndexOf(shown)] = p;
             _pairs.Add(p);
         }
         SetTabOrder(units);
+        SyncGroupOrder();
         Activate(tab);
         _taskbar.Reorder(_tabs);
     }

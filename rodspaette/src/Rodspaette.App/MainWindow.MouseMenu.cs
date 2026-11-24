@@ -211,8 +211,6 @@ public partial class MainWindow
             e.Handled = true;
             var m = new PopupMenu();
             m.Item("Open…", Shortcuts.Text("open"), ShowOpenDialog, Icons.File);
-            m.Separator();
-            m.Item("Update request…", null, ReportError, Icons.Report);
             m.Open(ViewerHost);
         };
     }

@@ -45,49 +45,61 @@ public static class OcrService
 
     public static bool Available => Engine != null;
 
-    /// <summary>Runs OCR over every scanned page of a tab. Reports progress and each finished page.</summary>
-    public static async Task RunAsync(DocumentTab tab, Action<int> pageDone, Action<string> status)
+    /// <summary>Runs OCR over every scanned page of a tab (pages recognised before are kept). Reports progress and each
+    /// finished page; returns how many pages have recognised words (new or kept), or -1 if there's no engine.</summary>
+    public static async Task<int> RunAsync(DocumentTab tab, Action<int> pageDone, Action<string> status)
     {
         var token = tab.OcrCancel.Token;
         var engine = Engine;
-        if (engine == null) return;
-        var doc = tab.Doc;
-        int n = doc.PageCount;
+        if (engine == null) return -1;
+        int n = tab.Doc.PageCount;
         var todo = new List<int>();
         for (int i = 0; i < n && !token.IsCancellationRequested; i++)
         {
+            await WhileAsleep(tab, token);
             int page = i;
+            var doc = tab.Doc;
             bool needs;
             try { needs = await PdfWorker.Shared.Run(() => doc.NeedsOcr(page), background: true); }
-            catch { return; }
+            catch { if (tab.Asleep) i--; continue; }   // (it went to sleep: that page again, once it wakes)
             if (needs && !tab.OcrWords.ContainsKey(page)) todo.Add(page);
         }
-        if (todo.Count == 0 || token.IsCancellationRequested) return;
+        if (todo.Count == 0 || token.IsCancellationRequested) return tab.OcrWords.Count;
 
-        int done = 0;
-        foreach (int page in todo)
+        for (int done = 0; done < todo.Count; done++)
         {
-            if (token.IsCancellationRequested) return;
+            if (token.IsCancellationRequested) return tab.OcrWords.Count;
+            await WhileAsleep(tab, token);
+            int page = todo[done];
             status($"recognising text {done + 1}/{todo.Count}");
             try
             {
-                doc = tab.Doc; // may have been replaced by a save
+                var doc = tab.Doc; // may have been replaced by a save, or by waking
                 var size = doc.GetPageSize(page);
                 double scale = Math.Min(300.0 / 72.0, (OcrEngine.MaxImageDimension - 2) / Math.Max(size.Width, size.Height));
                 int w = Math.Max(1, (int)(size.Width * scale)), h = Math.Max(1, (int)(size.Height * scale));
                 var px = await PdfWorker.Shared.Run(() => doc.Render(page, scale, 0, 0, w, h, annotations: false), background: true);
                 var words = await Recognize(engine, px, w, h, scale);
-                if (token.IsCancellationRequested) return;
+                if (token.IsCancellationRequested) return tab.OcrWords.Count;
                 tab.OcrWords[page] = words;
                 var text = OcrText.FromWords(page, words);
                 var current = tab.Doc;
                 await PdfWorker.Shared.Run(() => current.SetOcrText(page, text), background: true);
                 pageDone(page);
             }
-            catch { /* skip pages that fail */ }
-            done++;
+            catch { if (tab.Asleep && !token.IsCancellationRequested) done--; }   // (asleep meanwhile: that page again once it wakes; else skip it)
         }
         status("");
+        return tab.OcrWords.Count;
+    }
+
+    /// <summary>A file that isn't loaded (its group isn't the active one) waits until it is.</summary>
+    private static async Task WhileAsleep(DocumentTab tab, CancellationToken token)
+    {
+        while (tab.Asleep && !token.IsCancellationRequested)
+        {
+            try { await Task.Delay(500, token); } catch (OperationCanceledException) { return; }
+        }
     }
 
     private static async Task<List<OcrWord>> Recognize(OcrEngine engine, byte[] bgra, int w, int h, double scale)
