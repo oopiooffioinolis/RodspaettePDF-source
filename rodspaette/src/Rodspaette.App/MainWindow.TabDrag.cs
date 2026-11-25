@@ -19,7 +19,8 @@ namespace Rodspaette.App;
 // The tabs change as soon as it's let go; the list's rows are rebuilt once everything has come to rest. A row that is
 // one of several picked files carries the others with it (since 3.09): they go to where it's let go, in their order,
 // and the list scrolls while the row is held near its top or bottom. A group's first row lifts the whole group
-// (since 3.12): let go between other rows (outside other groups' boxes) and the group goes there, its files with it.
+// (since 3.12): its rows and box leave the list, which closes up behind it (4.01), and let go between other rows
+// (outside other groups' boxes) the group goes there, its files with it.
 public partial class MainWindow
 {
     private static readonly Duration LiftTime = new(TimeSpan.FromMilliseconds(140));
@@ -43,7 +44,9 @@ public partial class MainWindow
         public required List<object> Units { get; init; }      // the list's rows then: a DocumentTab, a SplitPair, a GroupHead or GroupEnd
         public required List<DocumentTab> Others { get; init; } // the other picked files it carries (in list order)
         public DocGroup? Group { get; init; }                  // lifted by its first row: a whole group (Tab is one of its files)
-        public int GroupEnd { get; init; }                     // ... and the row its box ends with
+        public int GroupEnd { get; init; }                     // ... the row its box ends with
+        public double RunH { get; init; }                      // ... and the height of all its rows, first to last
+        public int RunLength => GroupEnd - From + 1;
         public required int From { get; init; }                // the row it was lifted from
         public required FrameworkElement[] Rows { get; init; }
         public required double[] Tops { get; init; }
@@ -226,8 +229,9 @@ public partial class MainWindow
         if (end < 0 || files.Count == 0 || MeasureRows(n) is not { } measured) return false;
         var (rows, tops, heights, shifts) = measured;
         var source = rows[from];
-        for (int i = from + 1; i <= end; i++) rows[i].Opacity = 0.35;
-        if (_boxes.TryGetValue(group, out var box)) box.Opacity = 0.35;
+        // the whole group leaves the list (its rows and its box), which closes up behind it
+        for (int i = from; i <= end; i++) rows[i].Opacity = 0;
+        if (_boxes.TryGetValue(group, out var box)) { box.BeginAnimation(UIElement.OpacityProperty, null); box.Opacity = 0; }
 
         var home = new Rect(source.TranslatePoint(new Point(0, 0), DragLayer), source.RenderSize);
         var lift = new ScaleTransform(1, 1);
@@ -253,11 +257,10 @@ public partial class MainWindow
             Effect = shadow,
         };
         DragLayer.Children.Add(ghost);
-        source.Opacity = 0;
         _drag = new TabDrag
         {
             Tab = files[0], Pair = null, Order = _tabs.ToList(), Units = units, Others = new List<DocumentTab>(), From = from,
-            Group = group, GroupEnd = end,
+            Group = group, GroupEnd = end, RunH = tops[end] + heights[end] - tops[from],
             Rows = rows, Tops = tops, Heights = heights, Shifts = shifts, Targets = new double[n],
             Source = source, OtherShift = null, OtherHome = Rect.Empty,
             Ghost = ghost, Move = move, Lift = lift, Shadow = shadow,
@@ -268,33 +271,52 @@ public partial class MainWindow
         Ease(shadow, DropShadowEffect.OpacityProperty, 0.3, LiftTime);
         FollowRowsWithBoxes(true);
         EdgeScroll(true);
+        // (the list closes up behind it at once: the gap left is only as tall as the row being held)
+        for (int i = 0; i < n; i++) Glide(_drag, i, GapShift(_drag, i), GlideTime);
+        MakeRoom(_drag, _drag.H - _drag.RunH, GlideTime);
         return true;
     }
 
-    /// <summary>Where a lifted group would go, as a gap in the list: never inside another group's box (it goes to the
-    /// nearer end of that box), and inside its own rows it stays where it is.</summary>
-    private static int GroupGap(TabDrag d, int to)
+    // A lifted group's places are counted among the other rows, the list as it is without the group (closed up):
+    // place k is just before the k-th of them (k = their count: after the last).
+
+    /// <summary>Where the lifted group is held, as a place among the other rows: never inside another group's box (it goes
+    /// to the nearer end of that box).</summary>
+    private static int GroupPlace(TabDrag d, double middle)
     {
-        int gap = to < d.From ? to : to + 1;   // just before this row of d.Units
-        if (gap > d.From && gap <= d.GroupEnd + 1) return d.From;
-        if (GroupAt(d.Units, gap) is { } inside)
+        int to = 0;
+        for (int i = 0; i < d.Rows.Length; i++)
+        {
+            if (i >= d.From && i <= d.GroupEnd) continue;
+            if (d.Tops[i] + d.Heights[i] / 2 - (i > d.GroupEnd ? d.RunH : 0) < middle) to++;
+        }
+        int gap = to < d.From ? to : to + d.RunLength;   // the same place, just before this row of d.Units
+        if (GroupAt(d.Units, gap) is { } inside && inside != d.Group)
         {
             int head = d.Units.FindLastIndex(gap - 1, u => u is GroupHead h && h.Group == inside);
             int end = d.Units.FindIndex(gap, u => u is GroupEnd e && e.Group == inside);
             if (head >= 0 && end >= 0) gap = gap - head <= end + 1 - gap ? head : end + 1;
-            if (gap > d.From && gap <= d.GroupEnd + 1) return d.From;
         }
-        return gap > d.From ? gap - 1 : gap;
+        return gap <= d.From ? gap : gap - d.RunLength;
+    }
+
+    /// <summary>The top of the gap the lifted group would land in (the list closed up without it).</summary>
+    private static double GroupSlotTop(TabDrag d)
+    {
+        int n = d.Rows.Length;
+        int below = d.To < d.From ? d.To : d.To + d.RunLength;   // the row just under the gap, in d.Units
+        if (below < n) return d.Tops[below] - (below > d.GroupEnd ? d.RunH : 0);
+        int last = n - 1 > d.GroupEnd ? n - 1 : d.From - 1;      // at the very end: under the last other row
+        return last < 0 ? d.Tops[d.From] : d.Tops[last] + d.Heights[last] - (last > d.GroupEnd ? d.RunH : 0);
     }
 
     /// <summary>A lifted group let go: its rows (first, files, last) go to the gap, together.</summary>
     private void MoveGroup(TabDrag d)
     {
-        int gap = d.To < d.From ? d.To : d.To + 1;
-        var run = d.Units.GetRange(d.From, d.GroupEnd - d.From + 1);
+        var run = d.Units.GetRange(d.From, d.RunLength);
         var units = d.Units.ToList();
         units.RemoveRange(d.From, run.Count);
-        units.InsertRange(gap > d.GroupEnd ? gap - run.Count : gap, run);
+        units.InsertRange(d.To, run);
         SetTabOrder(units);
         SyncGroupOrder();
     }
@@ -319,7 +341,7 @@ public partial class MainWindow
         d.Move.Y = m.Y - d.Grip.Y;
         (d.At, d.To, d.LeftSide) = DropTarget(d);
         for (int i = 0; i < d.Rows.Length; i++) Glide(d, i, d.At == DropAt.List ? GapShift(d, i) : 0, GlideTime);
-        MakeRoom(d, d.At == DropAt.List && d.Pair != null ? d.H : 0, GlideTime);
+        MakeRoom(d, d.At == DropAt.List ? (d.Group != null ? d.H - d.RunH : d.Pair != null ? d.H : 0) : 0, GlideTime);
         GlideOther(d, d.At == DropAt.Swap ? d.Home.X - d.OtherHome.X : 0, GlideTime);
         ShowSplitPreview(d.At == DropAt.Page ? d : null);
     }
@@ -327,6 +349,14 @@ public partial class MainWindow
     /// <summary>How far row <paramref name="i"/> moves to open the gap at d.To.</summary>
     private static double GapShift(TabDrag d, int i)
     {
+        if (d.Group != null)
+        {
+            // a group: its own rows stay where they were, out of sight; the rows under them close up, and the rows from
+            // the gap down move down by the held row's height
+            if (i >= d.From && i <= d.GroupEnd) return 0;
+            int place = i < d.From ? i : i - d.RunLength;
+            return (i > d.GroupEnd ? -d.RunH : 0) + (place >= d.To ? d.H : 0);
+        }
         if (d.Pair != null) return i >= d.To ? d.H : 0;   // a row coming in: the rows from the gap down move down
         if (i > d.From && i <= d.To) return -d.H;           // its own row moved down: the rows it passed move up
         if (i < d.From && i >= d.To) return d.H;            // ... or up: they move down
@@ -347,6 +377,11 @@ public partial class MainWindow
         {
             double seen = FilesScroll.TranslatePoint(new Point(0, 0), TabsList).Y;   // the top of what's in sight
             middle = Math.Clamp(middle, seen + d.H / 2, Math.Max(seen + d.H / 2, seen + FilesScroll.ActualHeight - d.H / 2));
+        }
+        if (d.Group != null)
+        {
+            bool over = p.X >= -ListSlop && p.X <= TabsList.ActualWidth + ListSlop && middle >= top - d.H / 2 && middle <= bottom - d.RunH + d.H / 2;
+            return over ? (DropAt.List, GroupPlace(d, middle), false) : (DropAt.Nowhere, d.From, false);
         }
         if (p.X >= -ListSlop && p.X <= TabsList.ActualWidth + ListSlop && middle >= top - d.H / 2 && middle <= bottom + d.H / 2)
         {
@@ -371,7 +406,6 @@ public partial class MainWindow
                 double rowMiddle = d.Tops[i] + d.Heights[i] / 2;
                 if (i < d.From ? middle < rowMiddle : middle > rowMiddle) to += i < d.From ? -1 : 1;
             }
-            if (d.Group != null) to = GroupGap(d, to);
             return (DropAt.List, to, false);
         }
         // over the page: a file that isn't on screen opens on the half under the mouse (not several at once)
@@ -435,7 +469,7 @@ public partial class MainWindow
 
         for (int i = 0; i < n; i++)
             Glide(d, i, d.At switch { DropAt.List => GapShift(d, i), DropAt.Page => i > d.From ? pageShift : 0, _ => 0 }, LandTime, again: true);
-        MakeRoom(d, d.At switch { DropAt.List => d.Pair != null ? d.H : 0, DropAt.Page => pageShift, _ => 0 }, LandTime, again: true);
+        MakeRoom(d, d.At switch { DropAt.List => d.Group != null ? d.H - d.RunH : d.Pair != null ? d.H : 0, DropAt.Page => pageShift, _ => 0 }, LandTime, again: true);
         GlideOther(d, d.At == DropAt.Swap ? d.Home.X - d.OtherHome.X : 0, LandTime, again: true);
         EventHandler done = (_, _) => { if (_drag == d) FinishTabDrag(); };
         if (d.At == DropAt.Page)
@@ -449,6 +483,7 @@ public partial class MainWindow
         {
             Rect to = d.At switch
             {
+                DropAt.List when d.Group != null => ListSlot(GroupSlotTop(d)),
                 DropAt.List => ListSlot(d.Pair != null
                     ? (d.To < n ? d.Tops[d.To] : d.Tops[n - 1] + d.Heights[n - 1])
                     : d.To > d.From ? d.Tops[d.To] + d.Heights[d.To] - d.H : d.Tops[d.To]),
@@ -520,6 +555,7 @@ public partial class MainWindow
         var at = new Dictionary<object, double>();
         for (int i = 0; i < TabsList.Items.Count; i++)
         {
+            if (d?.Group != null && i > d.From && i <= d.GroupEnd) continue;   // (a lifted group's files: they fade in where it lands)
             if (TabsList.ItemContainerGenerator.ContainerFromIndex(i) is not FrameworkElement row) continue;
             double top = row.TranslatePoint(new Point(0, 0), TabsList).Y;
             foreach (var key in RowKeys(TabsList.Items[i]))
@@ -574,7 +610,7 @@ public partial class MainWindow
     private void EndTabDrag(TabDrag d)
     {
         _drag = null;
-        if (d.Group != null && _boxes.TryGetValue(d.Group, out var box)) box.Opacity = 1;
+        if (d.Group != null && _boxes.TryGetValue(d.Group, out var box)) box.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, GlideTime));
         EdgeScroll(false);
         FollowRowsWithBoxes(false);
         DragLayer.Children.Remove(d.Ghost);
