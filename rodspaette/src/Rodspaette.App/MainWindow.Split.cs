@@ -19,7 +19,9 @@ public sealed class SplitPair
     public DocumentTab Other(DocumentTab t) => t == Left ? Right : Left;
 }
 
-// Split view: two files side by side in the reading area, with a swap button on the line between them. The side
+// Split view: two files side by side in the reading area, with a swap button on the line between them. A pair is made
+// by letting a file go over one half of the page (OpenBeside), or over the middle of another file's row in the tabs
+// list (JoinInList, 5.0). The side
 // clicked last is the active one (the tool bar, the side panel and the keys work on it; a thin accent line runs
 // along its top). A pair stays together in the tabs list, as one row with two halves, while another file is shown,
 // and comes back on screen as a pair when either half is clicked.

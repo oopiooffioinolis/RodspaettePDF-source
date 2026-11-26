@@ -249,6 +249,8 @@ public partial class MainWindow : Window
             default: ThemeLight.IsChecked = true; break;
         }
         TintToggle.IsChecked = Theme.TintPages;
+        ReadingBandToggle.IsChecked = _s.ReadingBandOn && _s.Perf.ReadingBand;
+        ReadingBandRow.Visibility = _s.Perf.ReadingBand ? Visibility.Visible : Visibility.Collapsed;
 
         (_leftView switch { "bookmarks" => ViewBookmarks, "markup" => ViewMarkup, _ => ViewContents }).IsChecked = true;
 
@@ -662,6 +664,7 @@ public partial class MainWindow : Window
         }).ToList();
         QueueGroupBoxes();
         AfterTabRows();
+        UpdateGroupIdentity();
     }
 
     private void RefreshRecent()
@@ -756,6 +759,7 @@ public partial class MainWindow : Window
         UpdateToolbarCompact();
         _lookUp?.Reposition();
         UpdateBookmarkState();
+        UpdateGroupIdentity();
     }
 
     /// <summary>The page box shows what the page is called; with page labels, its place in the file goes beside it, "(14 / 300)"
@@ -1202,6 +1206,7 @@ public partial class MainWindow : Window
     // ---------------------------------------------------- bookmarks
     private void RefreshBookmarks()
     {
+        _active?.Viewer.RebuildMarks();   // (the page scrubber's blue marks)
         if (_active == null) { BookmarkList.ItemsSource = null; return; }
         BookmarkList.ItemsSource = _active.Bookmarks.OrderBy(b => b.PageIndex).ThenBy(b => b.PdfTop.HasValue ? -b.PdfTop.Value : 0)
             .Select(b => new BookmarkRow { Item = b }).ToList();
@@ -1302,8 +1307,9 @@ public partial class MainWindow : Window
             int page = p;
             try { all.AddRange(await PdfWorker.Shared.Run(() => doc.GetAnnotations(page), background: true)); }
             catch { return; }
-            if (gen != _markupGen || tab != _active) return;
+            if (gen != _markupGen || tab != _active) { tab.Viewer.TrimText(); return; }
         }
+        tab.Viewer.TrimText();   // (what reading the markup needed of the pages' text doesn't stay in memory)
         _allMarkup = all;
         ApplyMarkupFilter();
     }
@@ -1379,8 +1385,18 @@ public partial class MainWindow : Window
     {
         if (!_searchMode) return;
         _searchDebounce.Stop();
+        // Settings → Performance optimization → "First search in a big book" off: big books search when Enter is pressed
+        if (!_s.Perf.LiveSearchBigBooks && _active is { } t && t.Doc.PageCount >= PerfSettings.BigBookPages)
+        {
+            _searchCts?.Cancel();
+            _searchStale = true;
+            SearchSummary.Text = SearchBox.Text.Trim().Length > 0 ? "Press Enter to search" : "";
+            return;
+        }
         _searchDebounce.Start();
     }
+
+    private bool _searchStale;   // the search box changed, and its search waits for Enter
 
     private void SearchOption_Click(object sender, RoutedEventArgs e) => RunSearch();
 
@@ -1390,13 +1406,14 @@ public partial class MainWindow : Window
         else if (e.Key == Key.Enter)
         {
             e.Handled = true;
-            if (_searchDebounce.IsEnabled) { _searchDebounce.Stop(); RunSearch(); }
+            if (_searchDebounce.IsEnabled || _searchStale) { _searchDebounce.Stop(); RunSearch(); }
             else StepHit((Keyboard.Modifiers & ModifierKeys.Shift) != 0 ? -1 : 1);
         }
     }
 
     private async void RunSearch()
     {
+        _searchStale = false;
         _searchCts?.Cancel();
         var cts = new CancellationTokenSource();
         _searchCts = cts;
@@ -1412,11 +1429,14 @@ public partial class MainWindow : Window
         int n = doc.PageCount, start = tab.CurrentPage;
         bool jumped = false;
         SearchSummary.Text = "Searching…";
+        bool keepText = _s.Perf.KeepPageText;
+        try
+        {
         for (int p = 0; p < n; p++)
         {
             int page = p;
             List<SearchHit> found;
-            try { found = await PdfWorker.Shared.Run(() => doc.SearchPage(page, q, matchCase, wholeWord), background: true); }
+            try { found = await PdfWorker.Shared.Run(() => doc.SearchPage(page, q, matchCase, wholeWord, keepText), background: true); }
             catch { return; }
             if (cts.IsCancellationRequested || tab != _active) return;
             foreach (var h in found) { _hits.Add(h); _hitRows.Add(new HitRow { Hit = h }); }
@@ -1424,6 +1444,8 @@ public partial class MainWindow : Window
             else if (found.Count > 0) tab.Viewer.SetSearch(_hits, _hitIndex >= 0 ? _hits[_hitIndex] : null);
             if (found.Count > 0 || p % 25 == 0) SearchSummary.Text = $"Searching… {_hits.Count} found";
         }
+        }
+        finally { tab.Viewer.TrimText(); }   // (the text a search read doesn't stay in memory)
         if (!jumped && _hits.Count > 0) SelectHit(0);
         UpdateSearchSummary();
     }
@@ -1574,6 +1596,7 @@ public partial class MainWindow : Window
     /// With no internet it shows "Connection Lost" instead.</summary>
     private async void OpenLookUp(string? text)
     {
+        if (!_s.Perf.LookUp) { ShowToast("Look up is off in Performance optimization"); return; }
         BlinkEyes();   // the tool bar's eyes wake up whichever way Look up was asked for
         var mouse = Mouse.GetPosition(ViewerHost);
         if (!_net.IsOnline && !await _net.ConfirmOnlineAsync())
@@ -1655,6 +1678,8 @@ public partial class MainWindow : Window
     /// <summary>Saves shortly after the last change, so a burst (a pen stroke, a few quick highlights) is one save.</summary>
     private void ScheduleAutoSave(DocumentTab tab)
     {
+        // Settings → Performance optimization → "Autosave on big files" off: those are saved when asked (Ctrl+S)
+        if (!_s.Perf.AutosaveBigFiles && tab.Doc.OriginalBytes.Length >= PerfSettings.BigFileBytes) return;
         if (!_autoSaveTimers.TryGetValue(tab, out var timer))
         {
             timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
@@ -1728,10 +1753,22 @@ public partial class MainWindow : Window
             bool writeLabels = tab.LabelsDirty || tab.LabelsPending;
             var labels = tab.Labels;
             int pageCount = doc.PageCount;
-            byte[] bytes = await PdfWorker.Shared.Run(() => doc.SaveToBytes());
+            // only the changes, added to the end of the file as it was opened (Settings → Performance optimization →
+            // "Saving" on, or Save As: the whole file is written anew)
+            bool whole = saveAs || _s.Perf.FullRewriteSave;
+            byte[]? tail = whole ? null : await PdfWorker.Shared.Run(() => doc.SaveChanges());
+            var original = doc.OriginalBytes;
+            byte[]? bytes = tail == null ? await PdfWorker.Shared.Run(() => doc.SaveToBytes()) : null;
+            // bookmarks and page numbers are written into the whole file, and a save that reopens the file reopens it from it
+            if (bytes == null && (roots != null || writeLabels || !quiet))
+            {
+                bytes = new byte[original.Length + tail!.Length];
+                original.Span.CopyTo(bytes);
+                tail.CopyTo(bytes, original.Length);
+            }
             if (roots != null)
             {
-                try { bytes = await Task.Run(() => OutlineWriter.Apply(bytes, roots)); }
+                try { var whole0 = bytes!; bytes = await Task.Run(() => OutlineWriter.Apply(whole0, roots)); }
                 catch (Exception ex)
                 {
                     ErrorLog.Write("bookmarks " + System.IO.Path.GetFileName(path), ex);
@@ -1741,7 +1778,7 @@ public partial class MainWindow : Window
             }
             if (writeLabels)
             {
-                try { bytes = await Task.Run(() => PageNumbering.Write(bytes, labels, pageCount)); }
+                try { var whole1 = bytes!; bytes = await Task.Run(() => PageNumbering.Write(whole1, labels, pageCount)); }
                 catch (Exception ex)
                 {
                     ErrorLog.Write("page numbers " + System.IO.Path.GetFileName(path), ex);
@@ -1752,7 +1789,13 @@ public partial class MainWindow : Window
             await Task.Run(() =>
             {
                 var tmp = path + ".rodspaette-tmp";
-                File.WriteAllBytes(tmp, bytes);
+                if (bytes != null) File.WriteAllBytes(tmp, bytes);
+                else
+                {
+                    using var f = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20);
+                    f.Write(original.Span);
+                    f.Write(tail!);
+                }
                 File.Move(tmp, path, overwrite: true);
             });
             // autosave never swaps the open document, so an edit made while it writes can't be lost
@@ -1760,7 +1803,8 @@ public partial class MainWindow : Window
             if (reopen)
             {
                 var pw = doc.Password;
-                var fresh = await PdfWorker.Shared.Run(() => PdfDocument.Open(bytes, pw));
+                var full = bytes!;
+                var fresh = await PdfWorker.Shared.Run(() => PdfDocument.Open(full, pw));
                 tab.ReplaceDocument(fresh, path);
                 await OcrService.Reattach(tab);
                 try { await PdfWorker.Shared.Run(() => doc.Dispose()); } catch { }
@@ -1817,6 +1861,19 @@ public partial class MainWindow : Window
         Win32.SetDwmBool(new WindowInteropHelper(this).Handle, Win32.DWMWA_USE_IMMERSIVE_DARK_MODE, theme == AppTheme.Dark);
         _lookUp?.ApplyTheme();
         AfterThemeChange();
+    }
+
+    private void ReadingBandToggle_Click(object sender, RoutedEventArgs e) => SetReadingBand(ReadingBandToggle.IsChecked == true);
+
+    /// <summary>Appearance → Reading band, or its shortcut: a band on the line being read, the rest a little dimmed
+    /// (↑ ↓ move it, the mouse resting on a line takes it there, Esc ends it).</summary>
+    private void SetReadingBand(bool on)
+    {
+        if (on && !_s.Perf.ReadingBand) { ShowToast("The reading band is off in Performance optimization"); on = false; }
+        _s.ReadingBandOn = on;
+        _s.Save();
+        ReadingBandToggle.IsChecked = on;
+        foreach (var t in _tabs) if (!on || !t.Asleep) t.Viewer.ReadingBand = on;   // (sleeping files start theirs when shown)
     }
 
     private void TintToggle_Click(object sender, RoutedEventArgs e)
@@ -1912,8 +1969,8 @@ public partial class MainWindow : Window
         var tab = _active;
         m.Item("Undo", Shortcuts.Text("undo"), async () => { if (tab != null && !await tab.Viewer.Undo()) ShowToast("Nothing to undo"); },
                Icons.Undo, enabled: tab != null && tab.UndoStack.Count > 0);
-        if (!m.Has("lookup")) m.Item("Look up…", Shortcuts.Text("lookup"), LookUp, Icons.LookUp);
-        if (tab != null)
+        if (!m.Has("lookup") && _s.Perf.LookUp) m.Item("Look up…", Shortcuts.Text("lookup"), LookUp, Icons.LookUp);
+        if (tab != null && _s.Perf.Ocr)
             m.Item(_recognising.Contains(tab) ? "Recognising text…" : "Recognise text", null, async () => await RecogniseText(tab), Icons.Ocr,
                    enabled: !_recognising.Contains(tab));
         if (tab != null)
@@ -2033,6 +2090,7 @@ public partial class MainWindow : Window
             if (v?.HasEditor == true) { v.CancelEditor(); return; }
             if (_searchMode) { CloseSearch(); return; }
             if (_tool != Tool.Select) { ToolSelect.IsChecked = true; return; }
+            if (_s.ReadingBandOn) { SetReadingBand(false); return; }
             if (_wantFullScreen) { ToggleFullScreen(false); return; }
             v?.ClearSelection();
         }
@@ -2058,6 +2116,9 @@ public partial class MainWindow : Window
             case "nexthit": if (!_searchMode) OpenSearch(); else StepHit(1); return true;
             case "prevhit": if (!_searchMode) OpenSearch(); else StepHit(-1); return true;
             case "lookup": if (_lookUp?.IsOpen == true) _lookUp.Close(); else LookUp(); return true;
+            case "back": if (tab?.Viewer.CanGoBack == true) tab.Viewer.GoBack(); return true;
+            case "forward": if (tab?.Viewer.CanGoForward == true) tab.Viewer.GoForward(); return true;
+            case "readingband": SetReadingBand(!_s.ReadingBandOn); return true;
             case "bookmark": _ = ToggleBookmark(); return true;
             case "panels": TogglePanels(); return true;
             case "fullscreen": ToggleFullScreen(!_wantFullScreen); return true;

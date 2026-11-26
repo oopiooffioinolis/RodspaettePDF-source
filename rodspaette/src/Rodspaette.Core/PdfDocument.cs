@@ -284,13 +284,41 @@ public sealed unsafe class PdfDocument : IDisposable
         return cached;
     }
 
-    public List<SearchHit> SearchPage(int index, string query, bool matchCase, bool wholeWord)
+    /// <summary>The page's text as one string, for searching: no character boxes, and not kept (see
+    /// <see cref="SearchPage"/>). Its indices are PDFium's character indices, as in <see cref="GetPageText"/>.</summary>
+    private PageText PlainPageText(int index)
+    {
+        var tp = GetTextPage(index);
+        int n = Math.Max(0, Pdfium.FPDFText_CountChars(tp));
+        var buf = new char[n];
+        for (int i = 0; i < n; i++)
+        {
+            uint u = Pdfium.FPDFText_GetUnicode(tp, i);
+            char c = u == 0 ? ' ' : u > 0xFFFF ? '\uFFFD' : (char)u;
+            buf[i] = c == '\r' ? '\n' : c;
+        }
+        return new PageText { PageIndex = index, Chars = Array.Empty<TextChar>(), Text = new string(buf) };
+    }
+
+    /// <summary>Lets go of the text (characters and their boxes) of every page except <paramref name="keep"/> (the
+    /// pages on screen). It is read again whenever it's needed.</summary>
+    public void TrimPageTexts(IReadOnlyCollection<int> keep)
+    {
+        for (int i = 0; i < _texts.Length; i++)
+            if (_texts[i] != null && !keep.Contains(i)) _texts[i] = null;
+    }
+
+    /// <summary>Finds <paramref name="query"/> on one page. With <paramref name="keepText"/> off (Settings → Performance
+    /// optimization → "Text kept after a search") the page's text is read for the search only: its characters and their
+    /// boxes aren't built, and nothing stays in memory afterwards.</summary>
+    public List<SearchHit> SearchPage(int index, string query, bool matchCase, bool wholeWord, bool keepText = true)
     {
         var hits = new List<SearchHit>();
         if (string.IsNullOrWhiteSpace(query)) return hits;
-        var text = GetPageText(index);
+        var text = keepText || _texts[index] != null ? GetPageText(index) : PlainPageText(index);
+        if (string.IsNullOrWhiteSpace(text.Text) && _ocrTexts[index] is { } ocr) text = ocr;   // a scan recognised this session
         if (text.FromOcr) return TextSearch.Find(text, query, matchCase, wholeWord, fromOcr: true);
-        if (text.IsEmpty) return hits;
+        if (string.IsNullOrWhiteSpace(text.Text)) return hits;
 
         var tp = GetTextPage(index);
         var transform = GetTransform(index);
@@ -312,7 +340,7 @@ public sealed unsafe class PdfDocument : IDisposable
                     if (Pdfium.FPDFText_GetRect(tp, r, out double l, out double t, out double rr, out double b) != 0)
                         rects.Add(transform.PdfRectToView(l, t, rr, b));
                 }
-                if (rects.Count == 0) rects.AddRange(text.GetRangeRects(start, count));
+                if (rects.Count == 0 && text.Chars.Length > 0) rects.AddRange(text.GetRangeRects(start, count));
                 hits.Add(TextSearch.MakeHit(text, start, count, rects, false));
             }
         }
@@ -378,6 +406,141 @@ public sealed unsafe class PdfDocument : IDisposable
             ReadOutline(bm, item.Children, depth + 1, ref total);
             bm = Pdfium.FPDFBookmark_GetNextSibling(_doc, bm);
         }
+    }
+
+    // ------------------------------------------------------------------ links (reference peeks)
+
+    /// <summary>The page's links: places in this file (figures, equations, citations, the contents) and web links.</summary>
+    public List<LinkInfo> GetLinks(int index)
+    {
+        var list = new List<LinkInfo>();
+        var page = GetPage(index).Page;
+        var t = GetTransform(index);
+        int pos = 0, guard = 0;
+        IntPtr link;
+        while (guard++ < 5000 && Pdfium.FPDFLink_Enumerate(page, &pos, &link) != 0)
+        {
+            FS_RECTF r;
+            if (link == IntPtr.Zero || Pdfium.FPDFLink_GetAnnotRect(link, &r) == 0) continue;
+            var box = t.PdfRectToView(r.Left, r.Top, r.Right, r.Bottom);
+            if (box.Width < 0.5 || box.Height < 0.5) continue;
+            IntPtr dest = Pdfium.FPDFLink_GetDest(_doc, link);
+            string? uri = null;
+            if (dest == IntPtr.Zero)
+            {
+                IntPtr action = Pdfium.FPDFLink_GetAction(link);
+                if (action != IntPtr.Zero)
+                {
+                    uint type = (uint)Pdfium.FPDFAction_GetType(action).Value;
+                    if (type == Pdfium.PDFACTION_GOTO) dest = Pdfium.FPDFAction_GetDest(_doc, action);
+                    else if (type == Pdfium.PDFACTION_URI) uri = ReadUri(action);
+                }
+            }
+            int target = -1;
+            double? px = null, py = null;
+            if (dest != IntPtr.Zero)
+            {
+                target = Pdfium.FPDFDest_GetDestPageIndex(_doc, dest);
+                if (target < 0 || target >= PageCount) target = -1;
+                else if (Pdfium.FPDFDest_GetLocationInPage(dest, out int hasX, out int hasY, out _, out float x, out float y, out _) != 0)
+                {
+                    if (hasX != 0 && float.IsFinite(x)) px = x;
+                    if (hasY != 0 && float.IsFinite(y)) py = y;
+                }
+            }
+            if (target < 0 && string.IsNullOrEmpty(uri)) continue;
+            list.Add(new LinkInfo { Box = box, TargetPage = target, PdfX = px, PdfY = py, Uri = uri });
+        }
+        return list;
+    }
+
+    private string? ReadUri(IntPtr action)
+    {
+        uint need = (uint)Pdfium.FPDFAction_GetURIPath(_doc, action, null, new CULong(0)).Value;
+        if (need <= 1 || need > 65536) return null;
+        var buf = new byte[need];
+        fixed (byte* p = buf) Pdfium.FPDFAction_GetURIPath(_doc, action, p, new CULong(need));
+        return Encoding.UTF8.GetString(buf, 0, (int)need - 1).Trim();
+    }
+
+    /// <summary>A link's place on its target page in view units (null where the file doesn't say).</summary>
+    public (double? x, double? y) DestToView(int index, double? pdfX, double? pdfY)
+    {
+        if (pdfX == null && pdfY == null) return (null, null);
+        var t = GetTransform(index);
+        var (x0, y0) = t.ViewToPdf(0, 0);   // the page's top-left corner, in PDF units
+        var (vx, vy) = t.PdfToView(pdfX ?? x0, pdfY ?? y0);
+        var s = _sizes[index];
+        return (pdfX == null ? null : Math.Clamp(vx, 0, s.Width), pdfY == null ? null : Math.Clamp(vy, 0, s.Height));
+    }
+
+    /// <summary>What a reference peek shows of the place a link goes to, in view units on <paramref name="index"/>: the
+    /// text column around it, and the whole picture when the link is a figure's (see <see cref="PeekLayout"/>).</summary>
+    /// <param name="label">For a link that names only a page, what its words point to (<see cref="LinkLabel"/>).</param>
+    /// <returns>The area; whether it is a figure (a link that points at its caption is better followed to the top of
+    /// the picture); and where on the page the link goes (found from its label when it names only the page).</returns>
+    public (ViewRect Area, bool Figure, double? Y) PeekRegion(int index, double? pdfX, double? pdfY, string? label = null)
+    {
+        var size = _sizes[index];
+        var (vx, vy) = DestToView(index, pdfX, pdfY);
+        // the page's text, in pieces of a line, with what each says
+        var text = GetPageText(index);
+        var frags = new List<PeekLayout.Frag>();
+        ViewRect? line = null;
+        int from = 0;
+        for (int i = 0; i <= text.Chars.Length; i++)
+        {
+            bool end = i == text.Chars.Length;
+            var c = end ? default : text.Chars[i];
+            if (!end && !c.HasBox) continue;
+            if (line is { } l)
+            {
+                if (!end)
+                {
+                    double lcy = l.Y + l.Height / 2, ccy = c.Box.Y + c.Box.Height / 2;
+                    if (Math.Abs(lcy - ccy) < Math.Max(l.Height, c.Box.Height) * 0.5 && c.Box.X >= l.X - 2) { line = l.Union(c.Box); continue; }
+                }
+                frags.Add(new PeekLayout.Frag(l, text.Text.Substring(from, Math.Min(i, text.Text.Length) - from).Trim()));
+            }
+            if (end) break;
+            line = c.Box;
+            from = i;
+        }
+        // what is drawn on it: lines and shapes, images, shadings, embedded drawings (not text)
+        var graphics = new List<ViewRect>();
+        var page = GetPage(index).Page;
+        var t = GetTransform(index);
+        int n = Math.Min(Pdfium.FPDFPage_CountObjects(page), 20000);
+        for (int i = 0; i < n; i++)
+        {
+            IntPtr o = Pdfium.FPDFPage_GetObject(page, i);
+            if (o == IntPtr.Zero) continue;
+            int type = Pdfium.FPDFPageObj_GetType(o);
+            if (type is < 2 or > 5) continue;   // FPDF_PAGEOBJ_PATH, _IMAGE, _SHADING, _FORM
+            if (Pdfium.FPDFPageObj_GetBounds(o, out float l, out float b, out float r, out float tp) == 0) continue;
+            graphics.Add(t.PdfRectToView(l, tp, r, b));
+        }
+        if (vy == null && label != null) (vx, vy) = PeekLayout.Find(frags, label);
+        var (area, figure) = PeekLayout.Region(size.Width, size.Height, frags, graphics, vx, vy);
+        return (area, figure, vy);
+    }
+
+    /// <summary>What a link's own words say it points to ("Fig. 3", "Table 2", "Eq. (12)", "[12]"; see
+    /// <see cref="PeekLayout.Label"/>): the text under the link, and the few characters before it.</summary>
+    public string? LinkLabel(int index, ViewRect box)
+    {
+        var text = GetPageText(index);
+        var area = box.Inflate(1);
+        int first = -1, last = -1;
+        for (int i = 0; i < text.Chars.Length; i++)
+        {
+            var c = text.Chars[i];
+            if (c.HasBox && area.Contains(c.Box.X + c.Box.Width / 2, c.Box.Y + c.Box.Height / 2)) { if (first < 0) first = i; last = i; }
+        }
+        if (first < 0 || last >= text.Text.Length) return null;
+        int from = Math.Max(0, first - 16);
+        string before = text.Text.Substring(from, first - from).Replace('\r', ' ').Replace('\n', ' ');
+        return PeekLayout.Label(before, text.Text.Substring(first, last - first + 1));
     }
 
     /// <summary>Converts a destination's PDF y (from the outline) to a view y on that page.</summary>
@@ -615,6 +778,49 @@ public sealed unsafe class PdfDocument : IDisposable
         return System.Text.RegularExpressions.Regex.Replace(sb.ToString(), @"\s+", " ").Trim();
     }
 
+    /// <summary>Where the page's markup is (its top, in view units) and its colour, for the page scrubber's marks.
+    /// Nothing is read but the annotations themselves (no text).</summary>
+    public List<(double Y, uint Argb)> GetMarks(int index)
+    {
+        var list = new List<(double, uint)>();
+        bool wasOpen = _open.ContainsKey(index);
+        try { return ReadMarks(index, list); }
+        finally
+        {
+            // a page opened only for this is closed again, so the pages being drawn keep their place in the cache
+            if (!wasOpen && _open.Remove(index, out var e)) { _lru.Remove(index); ClosePageEntry(e); }
+        }
+    }
+
+    private List<(double Y, uint Argb)> ReadMarks(int index, List<(double Y, uint Argb)> list)
+    {
+        var page = GetPage(index).Page;
+        int n = Pdfium.FPDFPage_GetAnnotCount(page);
+        if (n <= 0) return list;
+        var t = GetTransform(index);
+        for (int i = 0; i < n; i++)
+        {
+            IntPtr a = Pdfium.FPDFPage_GetAnnot(page, i);
+            if (a == IntPtr.Zero) continue;
+            try
+            {
+                int st = Pdfium.FPDFAnnot_GetSubtype(a);
+                bool marking = st is Pdfium.FPDF_ANNOT_HIGHLIGHT or Pdfium.FPDF_ANNOT_UNDERLINE or Pdfium.FPDF_ANNOT_STRIKEOUT
+                    or Pdfium.FPDF_ANNOT_SQUIGGLY or Pdfium.FPDF_ANNOT_INK or Pdfium.FPDF_ANNOT_TEXT or Pdfium.FPDF_ANNOT_FREETEXT;
+                if (!marking) continue;
+                FS_RECTF r;
+                if (Pdfium.FPDFAnnot_GetRect(a, &r) == 0) continue;
+                var b = t.PdfRectToView(r.Left, r.Top, r.Right, r.Bottom);
+                uint argb = Pdfium.FPDFAnnot_GetColor(a, Pdfium.FPDFANNOT_COLORTYPE_Color, out uint cr, out uint cg, out uint cb, out _) != 0
+                    ? 0xFF000000u | (cr << 16) | (cg << 8) | cb
+                    : st is Pdfium.FPDF_ANNOT_HIGHLIGHT or Pdfium.FPDF_ANNOT_TEXT ? 0xFFFFD60A : 0xFFD9480F;
+                list.Add((b.Y, argb));
+            }
+            finally { Pdfium.FPDFPage_CloseAnnot(a); }
+        }
+        return list;
+    }
+
     public bool RemoveAnnotation(int index, int annotIndex)
     {
         var page = GetPage(index).Page;
@@ -739,6 +945,55 @@ public sealed unsafe class PdfDocument : IDisposable
     /// <summary>The PDF's page numbering as ranges for editing, read from the file (null: it has none).
     /// Throws <see cref="NotSupportedException"/> for encrypted PDFs.</summary>
     public List<PageLabelRange>? PageLabelRanges() => PageNumbering.Read(_data);
+
+    // what an incremental save writes first is the file as it was opened: it is checked against it, and not kept
+    [ThreadStatic] private static byte[]? _prefix;
+    [ThreadStatic] private static int _prefixAt;
+    [ThreadStatic] private static bool _prefixOk;
+
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static int WriteTail(FPDF_FILEWRITE* self, IntPtr data, CULong size)
+    {
+        try
+        {
+            var src = new ReadOnlySpan<byte>((void*)data, (int)size.Value);
+            var prefix = _prefix!;
+            if (_prefixAt < prefix.Length)
+            {
+                int n = Math.Min(src.Length, prefix.Length - _prefixAt);
+                if (!src[..n].SequenceEqual(prefix.AsSpan(_prefixAt, n))) _prefixOk = false;
+                _prefixAt += n;
+                src = src[n..];
+            }
+            if (src.Length > 0) _saveStream!.Write(src);
+            return 1;
+        }
+        catch { return 0; }
+    }
+
+    /// <summary>The bytes this document was opened from (the file as it was then). An incremental save is these
+    /// followed by <see cref="SaveChanges"/>.</summary>
+    public ReadOnlyMemory<byte> OriginalBytes => _data;
+
+    /// <summary>Only what changed since the file was opened, as an update to add after <see cref="OriginalBytes"/>
+    /// (a PDF "incremental update": PDF readers read the file from its end, so the new objects replace the old).
+    /// Quick even for a book of hundreds of MB: nothing is rebuilt, and the file as it was is only compared, not copied.
+    /// Null when this file can't be saved that way (encrypted, or PDFium didn't start from the file as it was).</summary>
+    public byte[]? SaveChanges()
+    {
+        if (IsEncrypted) return null;
+        _saveStream = new MemoryStream(64 * 1024);
+        _prefix = _data; _prefixAt = 0; _prefixOk = true;
+        try
+        {
+            var fw = new FPDF_FILEWRITE { Version = 1, WriteBlock = &WriteTail };
+            const uint FPDF_INCREMENTAL = 1;
+            if (Pdfium.FPDF_SaveAsCopy(_doc, &fw, FPDF_INCREMENTAL) == 0) return null;
+            if (!_prefixOk || _prefixAt != _data.Length || _saveStream.Length == 0) return null;
+            return _saveStream.ToArray();
+        }
+        finally { _saveStream = null; _prefix = null; }
+    }
 
     /// <summary>Serialises the document (with all annotation changes) to a complete new PDF file.</summary>
     public byte[] SaveToBytes()

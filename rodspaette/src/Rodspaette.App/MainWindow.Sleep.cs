@@ -37,8 +37,9 @@ public partial class MainWindow
     private DocGroup? ActiveGroup => _active == null ? null : GroupOf(_active);
 
     /// <summary>Whether a file is to be loaded now.</summary>
-    private bool ShouldBeAwake(DocumentTab t) => !HasActiveGroup || GroupOf(t) == ActiveGroup || IsShown(t) || t.Dirty || _saving.Contains(t)
-        || _recognising.Contains(t);
+    // Settings → Performance optimization → "Files in the active group" off: only the files on screen stay loaded
+    private bool ShouldBeAwake(DocumentTab t) => (_s.Perf.LoadWholeGroup && (!HasActiveGroup || GroupOf(t) == ActiveGroup))
+        || IsShown(t) || t.Dirty || _saving.Contains(t) || _recognising.Contains(t);
 
     private void InitSleep()
     {

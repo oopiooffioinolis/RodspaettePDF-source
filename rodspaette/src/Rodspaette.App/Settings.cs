@@ -25,8 +25,34 @@ public sealed class DocGroup
     public bool Has(string path) => Files.Any(f => string.Equals(f, path, StringComparison.OrdinalIgnoreCase));
 }
 
+/// <summary>Settings → Performance optimization…: the parts of the app that cost the most memory or time, each of
+/// which can be turned off. On means the part works as usual; off means it is turned off (or made lighter).</summary>
+public sealed class PerfSettings
+{
+    public bool LookUp { get; set; } = true;            // Look up (its Edge engine starts the first time it opens)
+    public bool LoadWholeGroup { get; set; } = true;    // off: only the files on screen stay loaded, not their whole group
+    public bool KeepPageText { get; set; }              // on: a page's text stays in memory after a search reads it
+    public bool SharpPages { get; set; } = true;        // off: pages are drawn at a lower resolution
+    public bool FullRewriteSave { get; set; }           // on: every save rewrites the whole file (off: only the changes are added)
+    public bool Scrubber { get; set; } = true;          // the page scrubber along the right edge
+    public bool Peek { get; set; } = true;              // previews of a link's target
+    public bool FlyThrough { get; set; } = true;        // long jumps zoom out, glide and zoom back in
+    public bool ReadingBand { get; set; } = true;       // the reading band can be turned on
+    public bool AutosaveBigFiles { get; set; } = true;  // off: files over 50 MB are only saved when asked
+    public bool Ocr { get; set; } = true;               // Recognise text
+    public bool LiveSearchBigBooks { get; set; } = true;   // off: in files over 300 pages search waits for Enter
+    public bool SharpZoom { get; set; } = true;         // off: zoomed-in pages get a smaller sharp layer
+
+    /// <summary>Files at least this big are "big files" for Autosave.</summary>
+    public const long BigFileBytes = 50L * 1024 * 1024;
+    /// <summary>Files with at least this many pages are "big books" for search.</summary>
+    public const int BigBookPages = 300;
+}
+
 public sealed class AppSettings
 {
+    public PerfSettings Perf { get; set; } = new();
+    public bool ReadingBandOn { get; set; }   // the reading band is showing (turned on from Appearance or its shortcut)
     public AppTheme Theme { get; set; } = AppTheme.Light;
     public bool TintPages { get; set; } = true;
     public string? SourceFolder { get; set; }
@@ -99,6 +125,7 @@ public sealed class AppSettings
                     if (s.LayoutVersion < 2) { s.LeftPanelVisible = false; s.TabsPinned = false; s.LayoutVersion = 2; }
                     s.Groups = s.Groups?.Where(g => g is { Files.Count: > 0 }).ToList() ?? new();   // (a group with no files left goes)
                     foreach (var g in s.Groups) g.Pairs ??= new();
+                    s.Perf ??= new();
                     return s;
                 }
             }

@@ -141,6 +141,9 @@ public static class Shortcuts
         new("fitwidth", "Fit width", "Reading", C(Key.D0), PageOnly: true),
         new("fullscreen", "Full screen", "Reading", None),
         new("home", "Home page", "Reading", None),
+        new("back", "Back to where you were (after a jump)", "Reading", new KeyChord(ModifierKeys.Alt, Key.Left), PageOnly: true),
+        new("forward", "Forward again (after going back)", "Reading", new KeyChord(ModifierKeys.Alt, Key.Right), PageOnly: true),
+        new("readingband", "Reading band", "Reading", C(Key.R)),
 
         new("tool-select", "Select text", "Tools", None, PageOnly: true),
         new("tool-highlight", "Highlight", "Tools", None, PageOnly: true),

@@ -80,6 +80,16 @@ public sealed class OutlineItem
     public int Depth { get; set; }
 }
 
+/// <summary>A link on a page: where it is (view units) and where it goes, inside this file or out to the web.</summary>
+public sealed class LinkInfo
+{
+    public required ViewRect Box { get; init; }
+    public int TargetPage { get; init; } = -1;   // -1: not a place in this file
+    public double? PdfX { get; init; }           // the place on the target page, as the file gives it (PDF units)
+    public double? PdfY { get; init; }
+    public string? Uri { get; init; }
+}
+
 public sealed class SearchHit
 {
     public required int PageIndex { get; init; }

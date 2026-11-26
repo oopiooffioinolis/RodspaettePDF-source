@@ -124,6 +124,12 @@ internal static unsafe partial class Pdfium
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr FPDFAction_GetDest(IntPtr doc, IntPtr action);
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern CULong FPDFAction_GetURIPath(IntPtr doc, IntPtr action, void* buffer, CULong bufLen);
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int FPDFDest_GetDestPageIndex(IntPtr doc, IntPtr dest);
+
+    // ---------- links on a page (reference peeks) ----------
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int FPDFLink_Enumerate(IntPtr page, int* startPos, IntPtr* linkAnnot);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern int FPDFLink_GetAnnotRect(IntPtr linkAnnot, FS_RECTF* rect);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr FPDFLink_GetDest(IntPtr doc, IntPtr link);
+    [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)] public static extern IntPtr FPDFLink_GetAction(IntPtr link);
     [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
     public static extern int FPDFDest_GetLocationInPage(IntPtr dest, out int hasX, out int hasY, out int hasZoom, out float x, out float y, out float zoom);
 

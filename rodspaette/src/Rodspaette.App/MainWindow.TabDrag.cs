@@ -20,7 +20,10 @@ namespace Rodspaette.App;
 // one of several picked files carries the others with it (since 3.09): they go to where it's let go, in their order,
 // and the list scrolls while the row is held near its top or bottom. A group's first row lifts the whole group
 // (since 3.12): its rows and box leave the list, which closes up behind it (4.01), and let go between other rows
-// (outside other groups' boxes) the group goes there, its files with it.
+// (outside other groups' boxes) the group goes there, its files with it. Held over the middle of another file's own row
+// (not near its top or bottom edge), the half of that row it would take is marked, and let go there the two become a
+// pair, shown side by side (since 5.0): the way a pair is made by letting a file go over the page, and the other way
+// round from pulling one half of a pair's row out of it. A half of a pair can be let go over another file's row too.
 public partial class MainWindow
 {
     private static readonly Duration LiftTime = new(TimeSpan.FromMilliseconds(140));
@@ -29,7 +32,7 @@ public partial class MainWindow
     private const double LiftScale = 1.03;
     private const double ListSlop = 30;   // how far beside the list a row still counts as over it
 
-    private enum DropAt { Nowhere, List, Swap, Page }
+    private enum DropAt { Nowhere, List, Swap, Page, Join }
 
     private DocumentTab? _pressedTab;   // pressed, not dragged (yet)
     private DocGroup? _pressedGroup;    // a group's first row, pressed
@@ -66,7 +69,8 @@ public partial class MainWindow
         public required Rect Home { get; init; }               // where it was lifted from (DragLayer coordinates)
         public DropAt At;
         public int To;                                         // the gap in the list (At == List)
-        public bool LeftSide;                                  // the half of the page (At == Page)
+        public bool LeftSide;                                  // the half of the page (At == Page), or of the row (Join)
+        public int JoinRow = -1;                               // the row of the file it would make a pair with (At == Join)
         public bool LetGo;                                     // the mouse button came up (not: the window lost the mouse)
         public bool Landing;
         public double H => Heights[From];
@@ -340,10 +344,12 @@ public partial class MainWindow
         d.Move.X = m.X - d.Grip.X;
         d.Move.Y = m.Y - d.Grip.Y;
         (d.At, d.To, d.LeftSide) = DropTarget(d);
-        for (int i = 0; i < d.Rows.Length; i++) Glide(d, i, d.At == DropAt.List ? GapShift(d, i) : 0, GlideTime);
-        MakeRoom(d, d.At == DropAt.List ? (d.Group != null ? d.H - d.RunH : d.Pair != null ? d.H : 0) : 0, GlideTime);
+        // (over the middle of another file's row, the rows stay where they are, so that row stays under the mouse)
+        for (int i = 0; i < d.Rows.Length; i++) Glide(d, i, d.At switch { DropAt.List => GapShift(d, i), DropAt.Join => d.Targets[i], _ => 0 }, GlideTime);
+        MakeRoom(d, d.At switch { DropAt.List => d.Group != null ? d.H - d.RunH : d.Pair != null ? d.H : 0, DropAt.Join => d.RoomTarget, _ => 0 }, GlideTime);
         GlideOther(d, d.At == DropAt.Swap ? d.Home.X - d.OtherHome.X : 0, GlideTime);
         ShowSplitPreview(d.At == DropAt.Page ? d : null);
+        ShowJoinMark(d);
     }
 
     /// <summary>How far row <paramref name="i"/> moves to open the gap at d.To.</summary>
@@ -385,6 +391,18 @@ public partial class MainWindow
         }
         if (p.X >= -ListSlop && p.X <= TabsList.ActualWidth + ListSlop && middle >= top - d.H / 2 && middle <= bottom + d.H / 2)
         {
+            // over the middle of another file's own row (where it is now): the two would become a pair, the lifted file
+            // on the half of that row under the mouse
+            d.JoinRow = -1;
+            if (d.Others.Count == 0 && p.X >= 0 && p.X <= TabsList.ActualWidth)
+                for (int i = 0; i < n; i++)
+                {
+                    if (d.Units[i] is not DocumentTab other || other == d.Tab) continue;
+                    double centre = d.Tops[i] + d.Targets[i] + d.Heights[i] / 2;
+                    if (Math.Abs(middle - centre) >= d.Heights[i] * 0.25) continue;
+                    d.JoinRow = i;
+                    return (DropAt.Join, d.To, p.X < TabsList.ActualWidth / 2);
+                }
             if (d.Pair != null)
             {
                 double rowTop = d.Tops[d.From];
@@ -428,6 +446,7 @@ public partial class MainWindow
         d.Landing = true;
         EdgeScroll(false);
         ShowSplitPreview(null);
+        ShowJoinMark(null);
         int n = d.Rows.Length;
         if (d.At == DropAt.List && d.Pair == null && d.To == d.From) d.At = DropAt.Nowhere;
         double pageShift = 0;   // let go over the page: the rows under its row close up (-) or make room for one (+)
@@ -455,6 +474,10 @@ public partial class MainWindow
             case DropAt.Swap:
                 SwapSides(d.Pair!);
                 break;
+            case DropAt.Join:
+                pageShift = d.Pair == null ? -d.H : 0;   // its own row goes (a pair's half: the other file keeps that row)
+                JoinInList(d);
+                break;
             case DropAt.Page:
                 pageShift = (d.Pair != null, _split != null) switch
                 {
@@ -468,13 +491,13 @@ public partial class MainWindow
         }
 
         for (int i = 0; i < n; i++)
-            Glide(d, i, d.At switch { DropAt.List => GapShift(d, i), DropAt.Page => i > d.From ? pageShift : 0, _ => 0 }, LandTime, again: true);
-        MakeRoom(d, d.At switch { DropAt.List => d.Group != null ? d.H - d.RunH : d.Pair != null ? d.H : 0, DropAt.Page => pageShift, _ => 0 }, LandTime, again: true);
+            Glide(d, i, d.At switch { DropAt.List => GapShift(d, i), DropAt.Page or DropAt.Join => i > d.From ? pageShift : 0, _ => 0 }, LandTime, again: true);
+        MakeRoom(d, d.At switch { DropAt.List => d.Group != null ? d.H - d.RunH : d.Pair != null ? d.H : 0, DropAt.Page or DropAt.Join => pageShift, _ => 0 }, LandTime, again: true);
         GlideOther(d, d.At == DropAt.Swap ? d.Home.X - d.OtherHome.X : 0, LandTime, again: true);
         EventHandler done = (_, _) => { if (_drag == d) FinishTabDrag(); };
-        if (d.At == DropAt.Page)
+        if (d.At is DropAt.Page or DropAt.Join)
         {
-            // it sinks into the page it opened on
+            // it sinks into the page it opened on (or the row it joined)
             Ease(d.Ghost, UIElement.OpacityProperty, 0, LandTime, done);
             Ease(d.Lift, ScaleTransform.ScaleXProperty, 0.92, LandTime);
             Ease(d.Lift, ScaleTransform.ScaleYProperty, 0.92, LandTime);
@@ -521,6 +544,72 @@ public partial class MainWindow
         if (_active != stays) Activate(stays);
     }
 
+    /// <summary>Let go over the middle of another file's own row: the two become a pair, the lifted file on the half
+    /// it was let go over, in the other file's group (a pair's files share one), and come on screen side by side. A
+    /// half of a pair leaves its pair, whose other file keeps the pair's row.</summary>
+    private void JoinInList(TabDrag d)
+    {
+        if (d.JoinRow < 0 || d.Units[d.JoinRow] is not DocumentTab other) return;
+        var mine = d.Tab;
+        var units = d.Units.ToList();
+        if (d.Pair is { } old) { _pairs.Remove(old); units[d.From] = old.Other(mine); }
+        else units.RemoveAt(d.From);
+        int at = units.IndexOf(other);
+        if (at < 0) return;   // (can't happen)
+        SetGroup(mine, GroupOf(other));
+        var pair = new SplitPair(d.LeftSide ? mine : other, d.LeftSide ? other : mine);
+        units[at] = pair;
+        _pairs.Add(pair);
+        SetTabOrder(units);
+        SyncGroupOrder();
+        Activate(mine);
+        _taskbar.Reorder(_tabs);
+    }
+
+    private Border? _joinMark;
+    private Border? _joinHalf;
+    private bool _joinOn, _joinLeft;
+
+    /// <summary>Over the middle of another file's row: that row is outlined, and the half the lifted file would take
+    /// is filled.</summary>
+    private void ShowJoinMark(TabDrag? d)
+    {
+        if (d is not { At: DropAt.Join, JoinRow: >= 0 } || d.JoinRow >= d.Rows.Length)
+        {
+            if (_joinOn && _joinMark != null) Ease(_joinMark, UIElement.OpacityProperty, 0, GlideTime);
+            _joinOn = false;
+            return;
+        }
+        if (_joinMark == null)
+        {
+            _joinHalf = new Border { CornerRadius = new CornerRadius(5), HorizontalAlignment = HorizontalAlignment.Left, RenderTransform = new TranslateTransform() };
+            _joinHalf.SetResourceReference(Border.BackgroundProperty, "B.AccentSoft");
+            _joinMark = new Border { CornerRadius = new CornerRadius(7), BorderThickness = new Thickness(1.5), Padding = new Thickness(2), Child = _joinHalf, IsHitTestVisible = false, Opacity = 0 };
+            _joinMark.SetResourceReference(Border.BorderBrushProperty, "B.Accent");
+        }
+        if (!DragLayer.Children.Contains(_joinMark)) DragLayer.Children.Insert(0, _joinMark);   // (under the lifted row)
+        int i = d.JoinRow;
+        double w = TabsList.ActualWidth, h = d.Heights[i];
+        var at = TabsList.TranslatePoint(new Point(0, d.Tops[i] + d.Targets[i]), DragLayer);
+        Canvas.SetLeft(_joinMark, at.X);
+        Canvas.SetTop(_joinMark, at.Y);
+        _joinMark.Width = w;
+        _joinMark.Height = h;
+        double half = Math.Max(0, (w - 3 - 4) / 2);   // (the outline and padding taken off)
+        _joinHalf!.Width = half;
+        var slide = (TranslateTransform)_joinHalf.RenderTransform;
+        double x = d.LeftSide ? 0 : half;
+        if (!_joinOn)
+        {
+            slide.BeginAnimation(TranslateTransform.XProperty, null);
+            slide.X = x;
+            Ease(_joinMark, UIElement.OpacityProperty, 1, LiftTime);
+        }
+        else if (_joinLeft != d.LeftSide) Ease(slide, TranslateTransform.XProperty, x, GlideTime);
+        _joinOn = true;
+        _joinLeft = d.LeftSide;
+    }
+
     /// <summary>Everything has come to rest: the list gets fresh rows, already where the old ones came to rest.</summary>
     private void FinishTabDrag()
     {
@@ -561,7 +650,7 @@ public partial class MainWindow
             foreach (var key in RowKeys(TabsList.Items[i]))
                 if (!Equals(key, lifted)) at[key] = top;
         }
-        if (lifted != null && d!.At != DropAt.Page) at[lifted] = DragLayer.TranslatePoint(new Point(0, d.Move.Y), TabsList).Y;
+        if (lifted != null && d!.At is not (DropAt.Page or DropAt.Join)) at[lifted] = DragLayer.TranslatePoint(new Point(0, d.Move.Y), TabsList).Y;
         return at;
     }
 
@@ -617,6 +706,7 @@ public partial class MainWindow
         TabsList.BeginAnimation(FrameworkElement.MarginProperty, null);
         TabsList.Margin = new Thickness(0);
         ShowSplitPreview(null);
+        ShowJoinMark(null);
     }
 
     /// <summary>Esc mid-drag: the tab flies back to its place, and nothing changes.</summary>

@@ -21,7 +21,7 @@ public enum Tool { Select, Highlight, Underline, Strike, Pen, Note, Text }
 /// Each page shows a low-resolution base bitmap plus a sharp "detail" bitmap of the visible region,
 /// so zooming in stays crisp without rendering whole pages at huge sizes.
 /// </summary>
-public sealed class PdfViewer : Grid
+public sealed partial class PdfViewer : Grid
 {
     private const double Gap = 14, SideMargin = 24, TopMargin = 18, BottomSpace = 96;
     private static readonly double[] ZoomSteps = { 0.25, 0.33, 0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4, 5, 6.4, 8 };
@@ -105,6 +105,7 @@ public sealed class PdfViewer : Grid
         };
         _sv.SetResourceReference(Control.BackgroundProperty, "B.Viewer");
         Children.Add(_sv);
+        InitExtras();   // peeks, back and forward, the page scrubber, fly-through jumps, the reading band
         _renderTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(35) };
         _renderTimer.Tick += (_, _) => { _renderTimer.Stop(); UpdateVisible(); };
         _sv.ScrollChanged += (_, e) =>
@@ -112,6 +113,7 @@ public sealed class PdfViewer : Grid
             if (e.ViewportWidthChange != 0) { Relayout(); return; }
             UpdateCurrentPage();
             ScheduleRender();
+            OnScrolledExtras();
         };
         _sv.PreviewMouseWheel += OnWheel;
         _hoverTimer.Tick += (_, _) => { _hoverTimer.Stop(); ShowHoverCard(); };
@@ -271,6 +273,8 @@ public sealed class PdfViewer : Grid
         public bool MarkersLoading;
         public readonly Canvas MarkerLayer = new() { IsHitTestVisible = false };
         public readonly List<(AnnotInfo Annot, Rect Hit)> MarkerHits = new();   // comment bubbles, element pixels
+        public List<LinkInfo>? Links;                                       // the page's links (read the first time the mouse is over it)
+        public bool LinksLoading;
 
         public PageElement()
         {
@@ -297,7 +301,7 @@ public sealed class PdfViewer : Grid
         el.MouseMove += Page_MouseMove;
         el.MouseLeftButtonUp += Page_MouseLeftButtonUp;
         el.MouseRightButtonUp += Page_MouseRightButtonUp;
-        el.MouseLeave += (_, _) => { if (_hoverEl == el) HideHover(); };
+        el.MouseLeave += (_, _) => { if (_hoverEl == el) HideHover(); LinkLeave(el); };
         _live[i] = el;
         _canvas.Children.Add(el);
         PlaceElement(el);
@@ -326,6 +330,7 @@ public sealed class PdfViewer : Grid
         if (_editor != null && el.Editors.Children.Contains(_editor)) CancelEditor();
         _canvas.Children.Remove(el);
         _live.Remove(el.Index);
+        ScheduleTrim();
     }
 
     // ================================================================= rendering
@@ -360,7 +365,7 @@ public sealed class PdfViewer : Grid
         int i = el.Index;
         var size = Doc.GetPageSize(i);
         double needed = _k * dpi;
-        double scale = Math.Min(needed, 1700.0 / Math.Max(size.Width, size.Height));
+        double scale = Math.Min(needed, BaseLimit / Math.Max(size.Width, size.Height));
         int rev = Rev(i);
         if (el.BaseRev == rev && Math.Abs(el.BaseScale - scale) <= scale * 0.02) return;
         int gen = ++el.BaseGen;
@@ -390,9 +395,12 @@ public sealed class PdfViewer : Grid
     {
         int i = el.Index;
         var size = Doc.GetPageSize(i);
-        double needed = _k * dpi;
-        double baseScale = Math.Min(needed, 1700.0 / Math.Max(size.Width, size.Height));
+        double full = _k * dpi;
+        double baseScale = Math.Min(full, BaseLimit / Math.Max(size.Width, size.Height));
+        // Settings → Performance optimization → "Heavy pages zoomed in" off: the sharp layer stops at 1.6× the base
+        double needed = _settings.Perf.SharpZoom ? full : Math.Min(full, baseScale * 1.6);
         if (needed <= baseScale * 1.05) { el.Detail.Source = null; el.DetailRect = Rect.Empty; return; }
+        double px = dpi * needed / full;   // device pixels per DIP of the page, at the scale it is drawn at
 
         double left = (_contentWidth - _w[i]) / 2;
         var vis = new Rect(_sv.HorizontalOffset - left, vt - _top[i], _sv.ViewportWidth, vb - vt);
@@ -404,29 +412,29 @@ public sealed class PdfViewer : Grid
         var want = vis;
         want.Inflate(vis.Width * 0.15, vis.Height * 0.25);
         want.Intersect(new Rect(0, 0, _w[i], _h[i]));
-        int rx = (int)Math.Floor(want.X * dpi), ry = (int)Math.Floor(want.Y * dpi);
-        int rw = (int)Math.Ceiling(want.Width * dpi), rh = (int)Math.Ceiling(want.Height * dpi);
-        if (rw * (long)rh > 40_000_000) return;
+        int rx = (int)Math.Floor(want.X * px), ry = (int)Math.Floor(want.Y * px);
+        int rw = (int)Math.Ceiling(want.Width * px), rh = (int)Math.Ceiling(want.Height * px);
+        if (rw * (long)rh > (_settings.Perf.SharpZoom ? 40_000_000 : 8_000_000)) return;
         int gen = ++el.DetailGen;
         var doc = Doc;
         var theme = Theme.Current;
         bool tint = Theme.TintPages;
         try
         {
-            var px = await PdfWorker.Shared.Run(() =>
+            var bgra = await PdfWorker.Shared.Run(() =>
             {
                 if (gen != el.DetailGen || !el.Live) return null;
                 var b = doc.Render(i, needed, rx, ry, rw, rh);
                 Theme.TintPixels(b, theme, tint);
                 return b;
             });
-            if (px == null || gen != el.DetailGen || !el.Live) return;
-            el.Detail.Source = MakeBitmap(px, rw, rh);
-            el.Detail.Width = rw / dpi;
-            el.Detail.Height = rh / dpi;
-            Canvas.SetLeft(el.Detail, rx / dpi);
-            Canvas.SetTop(el.Detail, ry / dpi);
-            el.DetailRect = new Rect(rx / dpi, ry / dpi, rw / dpi, rh / dpi);
+            if (bgra == null || gen != el.DetailGen || !el.Live) return;
+            el.Detail.Source = MakeBitmap(bgra, rw, rh);
+            el.Detail.Width = rw / px;
+            el.Detail.Height = rh / px;
+            Canvas.SetLeft(el.Detail, rx / px);
+            Canvas.SetTop(el.Detail, ry / px);
+            el.DetailRect = new Rect(rx / px, ry / px, rw / px, rh / px);
             el.DetailScale = needed;
             el.DetailRev = rev;
         }
@@ -450,6 +458,7 @@ public sealed class PdfViewer : Grid
         foreach (var el in _live.Values.ToList()) DropPage(el);
         _selectedAnnot = null;
         ClearSelection();
+        ResetExtras(sleeping: true);
     }
 
     /// <summary>The document was reloaded (after save): rebuild everything at the same position.</summary>
@@ -459,6 +468,7 @@ public sealed class PdfViewer : Grid
         foreach (var el in _live.Values.ToList()) DropPage(el);
         _selectedAnnot = null;
         ClearSelection();
+        ResetExtras(sleeping: false);
         ComputeLayout();
         _sv.UpdateLayout();
         if (keep.page < _top.Length) _sv.ScrollToVerticalOffset(_top[keep.page] + keep.frac * _h[keep.page]);
@@ -472,12 +482,15 @@ public sealed class PdfViewer : Grid
     }
 
     // ================================================================= navigation & zoom
+    /// <summary>A jump the reader asked for (a link, the contents, a bookmark, the markup list, the page box, the
+    /// scrubber): back (Alt+←) returns, however short it was, and far away, it flies there (Settings → Performance
+    /// optimization → "Fly-through jumps").</summary>
     public void GoToPage(int page, double? viewY = null)
     {
         if (_top.Length == 0) return;
         page = Math.Clamp(page, 0, _top.Length - 1);
         double y = _top[page] + (viewY.HasValue ? viewY.Value * _k - 24 : -TopMargin / 2);
-        _sv.ScrollToVerticalOffset(Math.Max(0, y));
+        JumpTo(Math.Max(0, y), page, viewY, search: false);
         CurrentPage = page;
         _tab.CurrentPage = page;
         PageChanged?.Invoke(page);
@@ -495,7 +508,7 @@ public sealed class PdfViewer : Grid
         if (_top.Length == 0) return;
         double y = _top[page] + r.Y * _k;
         double vt = _sv.VerticalOffset, vb = vt + _sv.ViewportHeight;
-        if (y < vt + 40 || y + r.Height * _k > vb - BottomSpace) _sv.ScrollToVerticalOffset(Math.Max(0, y - _sv.ViewportHeight / 3));
+        if (y < vt + 40 || y + r.Height * _k > vb - BottomSpace) JumpTo(Math.Max(0, y - _sv.ViewportHeight / 3), page, null, search: true);
         double x = (_contentWidth - _w[page]) / 2 + r.X * _k;
         if (x < _sv.HorizontalOffset || x > _sv.HorizontalOffset + _sv.ViewportWidth - 40)
             _sv.ScrollToHorizontalOffset(Math.Max(0, x - _sv.ViewportWidth / 3));
@@ -540,7 +553,11 @@ public sealed class PdfViewer : Grid
         e.Handled = true;
         double px = -e.Delta * WheelStep(_sv.ViewportHeight) * _settings.ScrollSpeed;
         if ((mods & ModifierKeys.Shift) != 0) ScrollHorizontal(px);   // Shift + wheel scrolls sideways (wheel up = left)
-        else _sv.ScrollToVerticalOffset(Math.Clamp(_sv.VerticalOffset + px, 0, _sv.ScrollableHeight));
+        else
+        {
+            SwipeSawVertical(e.Delta);   // (a two-finger swipe that is mostly scrolling doesn't go back: PdfViewer.Swipe.cs)
+            _sv.ScrollToVerticalOffset(Math.Clamp(_sv.VerticalOffset + px, 0, _sv.ScrollableHeight));
+        }
     }
 
     /// <summary>Pixels per unit of wheel movement (a notch is 120) at normal speed: Windows' "lines per notch"
@@ -569,9 +586,6 @@ public sealed class PdfViewer : Grid
         if (_sv.ScrollableWidth <= 0) return;
         _sv.ScrollToHorizontalOffset(Math.Clamp(_sv.HorizontalOffset + dx, 0, _sv.ScrollableWidth));
     }
-
-    /// <summary>For the window's WM_MOUSEHWHEEL handler (two-finger sideways swipe, tilt wheel).</summary>
-    public void HorizontalWheel(int delta) => ScrollHorizontal(delta * WheelStep(_sv.ViewportHeight) * _settings.ScrollSpeed);
 
     /// <summary>Sets the page to open at before the first layout.</summary>
     public void SetInitialPage(int page)
@@ -619,6 +633,7 @@ public sealed class PdfViewer : Grid
         if (_boxDrag?.Ghost != null && _boxDrag.El == el && !el.Overlay.Children.Contains(_boxDrag.Ghost)) el.Overlay.Children.Add(_boxDrag.Ghost);
         if (_inkLine != null && _inkPage == el && !el.Overlay.Children.Contains(_inkLine)) el.Overlay.Children.Add(_inkLine);
         if (_areaRect != null && _areaEl == el && !el.Overlay.Children.Contains(_areaRect)) el.Overlay.Children.Add(_areaRect);
+        DrawBand(el);
     }
 
     private void AddRect(PageElement el, ViewRect r, Brush? fill, Brush? stroke)
@@ -646,6 +661,7 @@ public sealed class PdfViewer : Grid
         _hits = hits;
         _currentHit = current;
         RedrawAllOverlays();
+        RebuildMarks();
         if (current != null) ScrollIntoView(current.PageIndex, current.Rects.FirstOrDefault());
     }
 
@@ -703,6 +719,10 @@ public sealed class PdfViewer : Grid
     {
         var el = (PageElement)sender;
         var vp = ToView(el, e, _k);
+        // a click on a link (Select tool) follows it when the button comes up without the mouse having moved
+        _linkDown = _tool == Tool.Select && e.ClickCount == 1 && _editor == null ? LinkAt(el, vp) : null;
+        _linkDownAt = e.GetPosition(this);
+        HidePeek();
         if (_editor != null) { CommitEditor(); e.Handled = true; return; }
         HideHover();
         FocusView();
@@ -795,7 +815,7 @@ public sealed class PdfViewer : Grid
                 var doc = _tab.Doc;
                 int page = el.Index;
                 bool scan = !doc.HasOcrText(page) && await PdfWorker.Shared.Run(() => { try { return doc.NeedsOcr(page); } catch { return false; } });
-                Hint?.Invoke(scan ? "No text on this scanned page yet: right-click → Recognise text" : "There is no text on this part of the page.");
+                Hint?.Invoke(scan ? (_settings.Perf.Ocr ? "No text on this scanned page yet: right-click → Recognise text" : "No text on this scanned page.") : "There is no text on this part of the page.");
             }
             return;
         }
@@ -848,6 +868,8 @@ public sealed class PdfViewer : Grid
             var hp = ToView(el, e, _k);
             UpdateCursor(el, hp, e.GetPosition(el));
             UpdateHover(el, hp);
+            UpdateLink(el, hp);
+            BandFollowMouse(el, hp, e.GetPosition(this));
             return;
         }
         if (!_dragging || _selText == null || _selPage != el.Index) return;
@@ -864,6 +886,17 @@ public sealed class PdfViewer : Grid
     private async void Page_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
         var el = (PageElement)sender;
+        var link = _linkDown;
+        _linkDown = null;
+        if (link != null && !_moved && _boxDrag == null && _editor == null && _ink == null && _areaRect == null
+            && (e.GetPosition(this) - _linkDownAt).Length < 5)
+        {
+            el.ReleaseMouseCapture();
+            _dragging = false;
+            if (_selPage == el.Index) { _selPage = -1; _selText = null; RedrawOverlay(el); }
+            FollowLink(link, el.Index);
+            return;
+        }
         if (_boxDrag != null && _boxDrag.El == el)
         {
             await EndBoxDrag(apply: true);
@@ -1025,8 +1058,11 @@ public sealed class PdfViewer : Grid
         {
             menu.Item("Copy", Shortcuts.Text("copy"), () => CopySelection(), Icons.Copy);
             var lookUpText = SelectedText();
-            menu.Item("Look up", Shortcuts.Text("lookup"), () => LookUpRequested?.Invoke(lookUpText), Icons.LookUp);
-            menu.Mark("lookup");
+            if (_settings.Perf.LookUp)
+            {
+                menu.Item("Look up", Shortcuts.Text("lookup"), () => LookUpRequested?.Invoke(lookUpText), Icons.LookUp);
+                menu.Mark("lookup");
+            }
             menu.Separator();
             menu.Item("Highlight", null, () => ApplyMarkupToSelection(Tool.Highlight), Icons.ToolHighlight, Swatch("highlight"));
             menu.Item("Underline", null, () => ApplyMarkupToSelection(Tool.Underline), Icons.ToolUnderline, Swatch("underline"));

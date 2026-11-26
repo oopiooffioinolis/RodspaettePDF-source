@@ -381,6 +381,7 @@ public partial class MainWindow
         _tbHalf = Math.Clamp(_s.ToolbarHalf, 0, 2);
         ApplyToolbarPlace();
         ApplyToolbarTools();
+        ApplyLookUpEnabled();
     }
 
     /// <summary>At launch, once the pairs are back (with "Open where I left off"): the half of the split view the tool bar
@@ -602,6 +603,20 @@ public partial class MainWindow
             ToolbarRest.SetValue(ToolbarLength, double.NaN);
         }
         Dispatcher.InvokeAsync(() => SetToolbarOffset(ToolbarShift.X, ToolbarShift.Y), DispatcherPriority.Loaded);   // inside at its new length
+    }
+
+    /// <summary>Settings → Performance optimization → "Look up" off: the eyes leave the tool bar.</summary>
+    private void ApplyLookUpEnabled()
+    {
+        var v = _s.Perf.LookUp ? Visibility.Visible : Visibility.Collapsed;
+        if (LookUpButton.Visibility == v) return;
+        LookUpButton.Visibility = v;
+        if (!_toolbarCompact)
+        {
+            ToolbarRest.BeginAnimation(ToolbarLength, null);
+            ToolbarRest.SetValue(ToolbarLength, double.NaN);
+        }
+        Dispatcher.InvokeAsync(() => SetToolbarOffset(ToolbarShift.X, ToolbarShift.Y), DispatcherPriority.Loaded);
     }
 
     private void SettingsTools_Click(object sender, RoutedEventArgs e)

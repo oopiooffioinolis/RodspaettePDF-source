@@ -288,8 +288,9 @@ public partial class MainWindow
             m.Item($"Move to “{other.Name}”", null, () => MoveToGroup(tab, other), dot: GroupBrush(other.Color, 0xFF));
         if (g != null) m.Item($"Take out of “{g.Name}”", null, () => MoveToGroup(tab, null));
         m.Separator();
-        m.Item(_recognising.Contains(tab) ? "Recognising text…" : "Recognise text", null, async () => await RecogniseText(tab), Icons.Ocr,
-               enabled: !_recognising.Contains(tab));
+        if (_s.Perf.Ocr)
+            m.Item(_recognising.Contains(tab) ? "Recognising text…" : "Recognise text", null, async () => await RecogniseText(tab), Icons.Ocr,
+                   enabled: !_recognising.Contains(tab));
         m.Item("Close tab", Shortcuts.Text("closetab"), async () => await CloseTab(tab), Icons.Close);
         m.Open(TabsList);
     }

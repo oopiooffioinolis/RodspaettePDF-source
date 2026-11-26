@@ -185,6 +185,25 @@ public partial class MainWindow
         UpdateBookmarkState();
     }
 
+    private void PerformanceSettings_Click(object sender, RoutedEventArgs e)
+    {
+        SettingsMenu.IsOpen = false;
+        PerformanceDialog.Show(this, _s, ApplyPerf);
+    }
+
+    /// <summary>Settings → Performance optimization changed: everything it concerns follows at once.</summary>
+    private void ApplyPerf()
+    {
+        ApplyLookUpEnabled();
+        if (!_s.Perf.LookUp && _lookUp != null) { _lookUp.CloseNow(); _lookUp.Release(); }
+        if (!_s.Perf.ReadingBand && _s.ReadingBandOn) SetReadingBand(false);
+        ReadingBandRow.Visibility = _s.Perf.ReadingBand ? Visibility.Visible : Visibility.Collapsed;
+        ReadingBandToggle.IsChecked = _s.ReadingBandOn && _s.Perf.ReadingBand;
+        foreach (var t in _tabs) t.Viewer.ApplyPerf();
+        UpdateGroupIdentity();
+        QueueSettle();   // (which files stay loaded)
+    }
+
     private void SettingsRestore_Click(object sender, RoutedEventArgs e) => RestoreSession = SettingsRestoreSwitch.IsChecked == true;
 
     private void SettingsGlass_Click(object sender, RoutedEventArgs e)

@@ -99,7 +99,10 @@ public sealed class LookUpPanel : Grid
     private readonly ToolbarDock _dock;
     private readonly Grid _body, _content;
     private readonly Border _card, _rim;
-    private readonly WebView2CompositionControl _web;
+    private WebView2CompositionControl _web;
+    private Grid _webArea = null!;
+    // the browser engine is let go a few minutes after Look up closes, so it doesn't keep its memory (4.02)
+    private readonly System.Windows.Threading.DispatcherTimer _idle = new() { Interval = TimeSpan.FromMinutes(3) };
     private readonly StackPanel _missing;
     private readonly FrameworkElement[] _undockedOnly;
     private readonly ScaleTransform _scale = new(1, 1);
@@ -179,9 +182,10 @@ public sealed class LookUpPanel : Grid
         _content.Children.Add(_rim);
 
         // ---- the page, in a rounded frame (concentric with the tool bar's and the card's corners)
-        _web = new WebView2CompositionControl { DefaultBackgroundColor = ToDrawing(Theme.GetBrush("Card")), AllowExternalDrop = false };
+        _web = NewWeb();
+        _idle.Tick += (_, _) => Release();
         _missing = MissingRuntimePanel();
-        var webArea = new Grid();
+        var webArea = _webArea = new Grid();
         webArea.Children.Add(_web);
         webArea.Children.Add(_missing);
         webArea.SizeChanged += (_, e) => webArea.Clip = new RectangleGeometry(new Rect(e.NewSize), 10, 10);
@@ -214,6 +218,7 @@ public sealed class LookUpPanel : Grid
     /// or keeps the answer that is already there. A panel that is already open stays where it is.</summary>
     public void Open(string? text, Point mouse)
     {
+        _idle.Stop();
         var q = Clean(text);
         if (!_open)
         {
@@ -258,6 +263,8 @@ public sealed class LookUpPanel : Grid
         _body.BeginAnimation(OpacityProperty, fade);
         Closed?.Invoke();
         HoverChanged?.Invoke();
+        _idle.Stop();
+        _idle.Start();
     }
 
     /// <summary>Closes at once, without animation.</summary>
@@ -273,6 +280,30 @@ public sealed class LookUpPanel : Grid
         Sink(TimeSpan.Zero);
         Closed?.Invoke();
         HoverChanged?.Invoke();
+        _idle.Stop();
+        _idle.Start();
+    }
+
+    private static WebView2CompositionControl NewWeb() =>
+        new() { DefaultBackgroundColor = ToDrawing(Theme.GetBrush("Card")), AllowExternalDrop = false };
+
+    /// <summary>Lets the browser engine go (its processes end and give back their memory): a few minutes after Look up
+    /// closed, or at once when Look up is turned off in Settings → Performance optimization. The next Look up starts
+    /// it again (about a second).</summary>
+    public void Release()
+    {
+        _idle.Stop();
+        if (_open || !_started) return;
+        try
+        {
+            _webArea.Children.Remove(_web);
+            _web.Dispose();
+        }
+        catch { }
+        _web = NewWeb();
+        _webArea.Children.Insert(0, _web);
+        _started = _ready = _hasPage = false;
+        _pending = null;
     }
 
     /// <summary>After the window or the tool bar moved: follows the tool bar (docked) or stays inside the reading area.</summary>
@@ -645,18 +676,21 @@ public sealed class LookUpPanel : Grid
     // ================================================================= the page
     private async void InitWeb()
     {
+        var web = _web;
         try
         {
             _env ??= await CoreWebView2Environment.CreateAsync(null, DataFolder);
-            await _web.EnsureCoreWebView2Async(_env);
+            await web.EnsureCoreWebView2Async(_env);
         }
         catch (Exception)
         {
+            if (web != _web) return;   // let go meanwhile
             // no WebView2 Runtime (or it failed to start): offer the browser instead
             _web.Visibility = Visibility.Collapsed;
             _missing.Visibility = Visibility.Visible;
             return;
         }
+        if (web != _web) return;
         var core = _web.CoreWebView2;
         core.Settings.AreDevToolsEnabled = false;
         core.Settings.IsStatusBarEnabled = false;

@@ -105,6 +105,7 @@
                             <Button Style="{StaticResource MenuItemButton}" Click="MouseMenuSettings_Click"><TextBlock Text="Function dial…"/></Button>
                             <Button Style="{StaticResource MenuItemButton}" Click="MouseBehaviour_Click"><TextBlock Text="Mouse behaviour…"/></Button>
                             <Button Style="{StaticResource MenuItemButton}" Click="ShortcutsSettings_Click"><TextBlock Text="Shortcuts…"/></Button>
+                            <Button Style="{StaticResource MenuItemButton}" Click="PerformanceSettings_Click"><TextBlock Text="Performance optimization…"/></Button>
                             <Border Height="1" Margin="8,5" Background="{DynamicResource B.Hair}"/>
                             <DockPanel Margin="12,6,8,6">
                                 <ToggleButton x:Name="SettingsRestoreSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" Click="SettingsRestore_Click"/>
@@ -190,6 +191,11 @@
                             <DockPanel>
                                 <ToggleButton x:Name="TintToggle" DockPanel.Dock="Right" Style="{StaticResource Switch}" Click="TintToggle_Click"/>
                                 <TextBlock Text="Tint PDF page" VerticalAlignment="Center" Foreground="{DynamicResource B.Text}"/>
+                            </DockPanel>
+                            <!-- a calm band on the line being read (↑ ↓ move it, Esc ends it) -->
+                            <DockPanel x:Name="ReadingBandRow" Margin="0,10,0,0">
+                                <ToggleButton x:Name="ReadingBandToggle" DockPanel.Dock="Right" Style="{StaticResource Switch}" Click="ReadingBandToggle_Click"/>
+                                <TextBlock Text="Reading band" VerticalAlignment="Center" Foreground="{DynamicResource B.Text}" Background="Transparent" ToolTip="Reading band" local:Hint.Tip="readingband"/>
                             </DockPanel>
                         </StackPanel>
                     </Border>
