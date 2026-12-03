@@ -288,7 +288,7 @@ public partial class MainWindow : Window
         Win32.SetDwmBool(hwnd, Win32.DWMWA_USE_IMMERSIVE_DARK_MODE, Theme.Current == AppTheme.Dark);
     }
 
-    private const int WM_MOUSEHWHEEL = 0x020E;
+    private const int WM_MOUSEHWHEEL = 0x020E, WM_NCHITTEST = 0x0084;
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
@@ -308,6 +308,13 @@ public partial class MainWindow : Window
                 Marshal.StructureToPtr(mmi, lParam, true);
             }
             handled = false;
+        }
+        else if (msg == WM_NCHITTEST && (WindowState == WindowState.Maximized || _fullScreen) && EdgeBars.IsVisible)
+        {
+            // maximised or full screen, the window's outermost pixels would count as its resize border, and the mouse
+            // at the very edge of the screen wouldn't reach the edge bars: there they're the bars' (5.01)
+            var pt = EdgeBars.PointFromScreen(new Point(unchecked((short)(lParam.ToInt64() & 0xFFFF)), unchecked((short)((lParam.ToInt64() >> 16) & 0xFFFF))));
+            if (pt.X < EdgeBars.ActualWidth && pt.Y >= 0 && pt.Y < EdgeBars.ActualHeight) { handled = true; return new IntPtr(1); }   // HTCLIENT
         }
         else if (msg == WM_MOUSEHWHEEL)
         {
@@ -823,6 +830,9 @@ public partial class MainWindow : Window
     /// <summary>A side panel's width, and its gap from the window's left edge while it floats. Docked, the panel
     /// keeps its place: its column is the gap wider and the gap becomes panel-coloured space on its left.</summary>
     private const double PanelWidth = 320, PanelGap = 14;
+    // the edge bars: their width while no panel peeks, and while one does (5.01): a peeking panel starts right where
+    // the bar ends, so the mouse can go from the bar into the panel and back with no gap where the panel would close
+    private const double EdgeHot = 12, EdgeTouch = 6;
 
     private void ApplyChrome()
     {
@@ -860,7 +870,7 @@ public partial class MainWindow : Window
             Grid.SetColumnSpan(LeftPanel, 3);
             LeftPanel.HorizontalAlignment = HorizontalAlignment.Left;
             LeftPanel.Width = PanelWidth;
-            LeftPanel.Margin = new Thickness(PanelGap, 8, 8, 8);
+            LeftPanel.Margin = new Thickness(EdgeTouch, 8, 8, 8);
             LeftPanel.Padding = new Thickness(0);
             LeftPanel.CornerRadius = new CornerRadius(14);
             LeftPanel.BorderThickness = new Thickness(1);
@@ -896,13 +906,14 @@ public partial class MainWindow : Window
             Grid.SetColumnSpan(TabsPanel, 3);
             TabsPanel.HorizontalAlignment = HorizontalAlignment.Left;
             TabsPanel.Width = PanelWidth;
-            TabsPanel.Margin = new Thickness(PanelGap, 8, 8, 8);
+            TabsPanel.Margin = new Thickness(EdgeTouch, 8, 8, 8);
             TabsPanel.Padding = new Thickness(10, 12, 10, 12);
             TabsPanel.CornerRadius = new CornerRadius(14);
             TabsPanel.BorderThickness = new Thickness(1);
             TabsPanel.Effect = new DropShadowEffect { BlurRadius = 32, ShadowDepth = 8, Direction = 270, Opacity = 0.2 };
         }
         else TabsPanel.Visibility = Visibility.Collapsed;
+        EdgeBars.Width = _leftPeek || _tabsPeek ? EdgeTouch : EdgeHot;
         Panel.SetZIndex(TabsPanel, _tabsPeek ? 22 : 20);
         Panel.SetZIndex(LeftPanel, _leftPeek ? 22 : 20);
         RightCol.Width = new GridLength(0);
