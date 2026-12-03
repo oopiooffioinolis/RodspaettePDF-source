@@ -10,11 +10,12 @@ namespace Rodspaette.App;
 
 /// <summary>
 /// CAD-style marking menu: a ring of four wedges (up, right, down, left) drawn around the point where the right
-/// button went down. Moving into a wedge selects it; releasing the button runs it.
+/// button went down. Moving into a wedge selects it; releasing the button runs it. A wedge with colours (a markup
+/// tool's, 5.02) shows a second ring outside it, three slices of colour: moving out onto one picks that colour too.
 /// </summary>
 public sealed class RadialMenu : Canvas
 {
-    public const double Inner = 30, Outer = 120;
+    public const double Inner = 30, Outer = 120, ColorIn = Outer + 6, ColorOut = Outer + 44;
     private const double DeadZone = 22;
     private const double GapDegrees = 2.2;
 
@@ -23,9 +24,13 @@ public sealed class RadialMenu : Canvas
     private readonly TextBlock[] _texts = new TextBlock[4];
     private readonly IconView[] _icons = new IconView[4];
     private readonly Line _ray = new() { StrokeThickness = 1.5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+    private readonly Canvas _outer = new();
+    private string[]?[] _colors = new string[]?[4];
     private Point _centre;
 
     public int Selected { get; private set; } = -1;
+    /// <summary>The colour slice picked outside the selected wedge (0..2), or -1.</summary>
+    public int SelectedColor { get; private set; } = -1;
     public bool IsOpen => Visibility == Visibility.Visible;
 
     public RadialMenu()
@@ -34,14 +39,18 @@ public sealed class RadialMenu : Canvas
         Visibility = Visibility.Collapsed;
         _ring.Effect = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 6, Direction = 270, Opacity = 0.22 };
         Children.Add(_ring);
+        _outer.Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 4, Direction = 270, Opacity = 0.2 };
+        Children.Add(_outer);
         _ray.SetResourceReference(Shape.StrokeProperty, "B.Accent");
         Children.Add(_ray);
     }
 
     /// <summary>Opens at <paramref name="centre"/> with up, right, down, left slots.</summary>
-    public void Show(Point centre, IReadOnlyList<(string label, string icon)> slots)
+    /// <param name="colors">For each slot, its three colours (outer ring), or null.</param>
+    public void Show(Point centre, IReadOnlyList<(string label, string icon)> slots, IReadOnlyList<string[]?>? colors = null)
     {
         _centre = centre;
+        for (int i = 0; i < 4; i++) _colors[i] = colors != null && i < colors.Count && colors[i] is { Length: 3 } c ? c : null;
         _ring.Children.Clear();
         for (int i = 0; i < 4; i++)
         {
@@ -73,6 +82,7 @@ public sealed class RadialMenu : Canvas
         _ring.Children.Add(hub);
 
         Selected = -1;
+        SelectedColor = -1;
         _ray.X1 = _ray.X2 = centre.X;
         _ray.Y1 = _ray.Y2 = centre.Y;
         Paint();
@@ -85,20 +95,35 @@ public sealed class RadialMenu : Canvas
         var d = p - _centre;
         _ray.X2 = p.X;
         _ray.Y2 = p.Y;
-        int sel = -1;
+        int sel = -1, col = -1;
         if (d.Length >= DeadZone)
         {
             double deg = Math.Atan2(d.Y, d.X) * 180 / Math.PI;      // -180..180, 0 = right, 90 = down
             sel = (int)Math.Floor(((deg + 90 + 45) % 360 + 360) % 360 / 90);   // 0 up, 1 right, 2 down, 3 left
+            // past the wedge's outer edge, onto its ring of colours: the slice in that direction
+            if (d.Length > Outer + 2 && _colors[sel] != null)
+            {
+                double rel = ((deg - (-90 + 90 * sel)) % 360 + 540) % 360 - 180;   // -45..45 across the wedge
+                col = Math.Clamp((int)Math.Floor((rel + 45) / 30), 0, 2);
+            }
         }
-        if (sel != Selected) { Selected = sel; Paint(); }
+        if (sel != Selected || col != SelectedColor)
+        {
+            bool ringChanged = sel != Selected;
+            Selected = sel;
+            SelectedColor = col;
+            Paint();
+            PaintColors(ringChanged);
+        }
     }
 
     public void Hide()
     {
         Visibility = Visibility.Collapsed;
         _ring.Children.Clear();
+        _outer.Children.Clear();
         Selected = -1;
+        SelectedColor = -1;
     }
 
     private void Paint()
@@ -118,13 +143,34 @@ public sealed class RadialMenu : Canvas
         _ray.Visibility = Selected >= 0 ? Visibility.Visible : Visibility.Hidden;
     }
 
-    private Geometry Wedge(double a0, double a1)
+    /// <summary>The selected wedge's ring of colours, the picked slice standing out a little with an accent edge.</summary>
+    private void PaintColors(bool appear)
+    {
+        _outer.Children.Clear();
+        if (Selected < 0 || _colors[Selected] is not { } cs) return;
+        double mid = -90 + 90 * Selected;
+        for (int k = 0; k < 3; k++)
+        {
+            bool on = k == SelectedColor;
+            double a0 = mid - 45 + 30 * k + GapDegrees, a1 = mid - 45 + 30 * (k + 1) - GapDegrees;
+            var slice = new Path { Data = Wedge(a0, a1, ColorIn + (on ? 4 : 0), ColorOut + (on ? 8 : 0)), StrokeThickness = on ? 2.5 : 1 };
+            try { slice.Fill = new SolidColorBrush((Color)ColorConverter.ConvertFromString(cs[k])); } catch { slice.Fill = Brushes.Gray; }
+            slice.SetResourceReference(Shape.StrokeProperty, on ? "B.Accent" : "B.Hair");
+            _outer.Children.Add(slice);
+        }
+        if (appear)
+            _outer.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(120)));
+    }
+
+    private Geometry Wedge(double a0, double a1) => Wedge(a0, a1, Inner, Outer);
+
+    private Geometry Wedge(double a0, double a1, double r0, double r1)
     {
         Point P(double r, double deg) => new(_centre.X + r * Math.Cos(deg * Math.PI / 180), _centre.Y + r * Math.Sin(deg * Math.PI / 180));
-        var fig = new PathFigure { StartPoint = P(Outer, a0), IsClosed = true, IsFilled = true };
-        fig.Segments.Add(new ArcSegment(P(Outer, a1), new Size(Outer, Outer), 0, false, SweepDirection.Clockwise, true));
-        fig.Segments.Add(new LineSegment(P(Inner, a1), true));
-        fig.Segments.Add(new ArcSegment(P(Inner, a0), new Size(Inner, Inner), 0, false, SweepDirection.Counterclockwise, true));
+        var fig = new PathFigure { StartPoint = P(r1, a0), IsClosed = true, IsFilled = true };
+        fig.Segments.Add(new ArcSegment(P(r1, a1), new Size(r1, r1), 0, false, SweepDirection.Clockwise, true));
+        fig.Segments.Add(new LineSegment(P(r0, a1), true));
+        fig.Segments.Add(new ArcSegment(P(r0, a0), new Size(r0, r0), 0, false, SweepDirection.Counterclockwise, true));
         var g = new PathGeometry();
         g.Figures.Add(fig);
         g.Freeze();

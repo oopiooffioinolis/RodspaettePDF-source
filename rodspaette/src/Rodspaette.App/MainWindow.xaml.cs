@@ -268,6 +268,17 @@ public partial class MainWindow : Window
         Drop += OnDrop;
         DragOver += (_, e) => { e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None; e.Handled = true; };
         StateChanged += (_, _) => UpdateMaxIcon();
+        // the mouse's side buttons: back and forward, as in a browser (and as the two-finger swipe does), in the page
+        // under the mouse, or the file on screen (5.03)
+        PreviewMouseDown += (_, e) =>
+        {
+            if (e.ChangedButton is not (MouseButton.XButton1 or MouseButton.XButton2) || _home) return;
+            var v = ShownViewers().FirstOrDefault(x => x.IsMouseOver) ?? _active?.Viewer;
+            if (v == null) return;
+            e.Handled = true;
+            if (e.ChangedButton == MouseButton.XButton1) { if (v.CanGoBack) v.GoBack(); }
+            else if (v.CanGoForward) v.GoForward();
+        };
         Loaded += OnLoaded;
         Closing += OnClosing;
 
@@ -1936,6 +1947,7 @@ public partial class MainWindow : Window
 
     private void SetToolColor(string key, string hex)
     {
+        NoteColourUse(key, hex);
         _s.ToolColors[key] = hex;
         if (key == "highlight") HighlightSwatch.Fill = BrushFrom(hex);
         _s.Save();

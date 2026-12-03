@@ -132,6 +132,13 @@
                                     <TextBlock Text="Look up opens beside the mouse. Drag its top rim to move it, its edges to resize it" FontSize="11.5" TextWrapping="Wrap" MaxWidth="210" Margin="0,2,0,0" Foreground="{DynamicResource B.Muted}"/>
                                 </StackPanel>
                             </DockPanel>
+                            <DockPanel Margin="12,6,8,6">
+                                <ToggleButton x:Name="SettingsClaudeSwitch" DockPanel.Dock="Right" Style="{StaticResource Switch}" VerticalAlignment="Center" Click="SettingsClaude_Click"/>
+                                <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                    <TextBlock Text="Claude in Look up" FontSize="13" Foreground="{DynamicResource B.Text}"/>
+                                    <TextBlock Text="A Claude tab beside Google. Opens on your last chat" FontSize="11.5" TextWrapping="Wrap" MaxWidth="210" Margin="0,2,0,0" Foreground="{DynamicResource B.Muted}"/>
+                                </StackPanel>
+                            </DockPanel>
                             <Border Height="1" Margin="8,5" Background="{DynamicResource B.Hair}"/>
                             <Button x:Name="SettingsUpdateItem" Style="{StaticResource MenuItemButton}" Click="SettingsUpdate_Click"><DockPanel><TextBlock x:Name="SettingsUpdateNew" DockPanel.Dock="Right" Text="New" FontWeight="SemiBold" Foreground="{DynamicResource B.New}" Visibility="Collapsed"/><TextBlock x:Name="SettingsUpdateText" Text="Update app"/></DockPanel></Button>
                             <Button Style="{StaticResource MenuItemButton}" Click="SettingsRequest_Click"><TextBlock Text="Update request…"/></Button>

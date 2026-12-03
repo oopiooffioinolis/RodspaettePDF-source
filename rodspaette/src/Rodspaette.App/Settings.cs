@@ -72,6 +72,9 @@ public sealed class AppSettings
     public bool LookUpUndocked { get; set; }        // Look up opens beside the mouse and can be moved and resized
     public double? LookUpWidth { get; set; }        // its size in undocked mode (null = 460 x 600)
     public double? LookUpHeight { get; set; }
+    public bool LookUpClaude { get; set; }          // Claude in Look up: a Claude tab beside Google (5.04)
+    public string? LookUpTab { get; set; }          // the tab Look up was last on: "google" or "claude"
+    public string? ClaudeLastUrl { get; set; }      // the Claude chat (or project) it was on; it opens there again
     public double ScrollSpeed { get; set; } = 1.0;   // Settings → Mouse behaviour…: scroll sensitivity (1 = Windows' usual distance)
     public Dictionary<string, string>? Shortcuts { get; set; }   // Settings → Shortcuts…: changed keys only ("" = none)
     public bool Maximized { get; set; } = true;
@@ -95,6 +98,9 @@ public sealed class AppSettings
         ["note"] = "#FFD60A",
         ["text"] = "#1D1D1F",
     };
+    /// <summary>Each markup tool's three colours on the function dial's outer ring, and its colours used most recently first.</summary>
+    public Dictionary<string, List<string>> DialColors { get; set; } = new();
+    public Dictionary<string, List<string>> DialRecent { get; set; } = new();
     public double PenWidth { get; set; } = 2;
     public double TextSize { get; set; } = 12;
     public bool FitWidth { get; set; } = true;
@@ -126,6 +132,8 @@ public sealed class AppSettings
                     s.Groups = s.Groups?.Where(g => g is { Files.Count: > 0 }).ToList() ?? new();   // (a group with no files left goes)
                     foreach (var g in s.Groups) g.Pairs ??= new();
                     s.Perf ??= new();
+                    s.DialColors ??= new();
+                    s.DialRecent ??= new();
                     return s;
                 }
             }

@@ -48,7 +48,8 @@ public sealed class ToolbarDock
 }
 
 /// <summary>
-/// "Look up" (Ctrl+L, the selection's right-click menu, the function dial): Google Search in AI Mode, and nothing else.
+/// "Look up" (Ctrl+L, the selection's right-click menu, the function dial): Google Search in AI Mode, and with
+/// "Claude in Look up" on, a Claude tab beside it (LookUpPanel.Claude.cs).
 /// Docked (the default), the bottom tool bar's top edge rises to make room and the page fades in once it has; closing
 /// reverses that. In undocked mode (Settings) it opens beside the mouse as a card with a drag rim and resize edges, and
 /// that size is remembered. Esc or a click anywhere else closes it. With "Tool bar transparency" on it fades a little
@@ -57,7 +58,7 @@ public sealed class ToolbarDock
 /// like the rest of the window. Its profile lives under %LOCALAPPDATA%\Rødspætte PDF\WebView2, so a Google consent choice
 /// or sign-in is remembered. Links that leave Google open in the default browser.
 /// </summary>
-public sealed class LookUpPanel : Grid
+public sealed partial class LookUpPanel : Grid
 {
     /// <summary>How see-through the tool bar and this panel get with "Tool bar transparency" on.</summary>
     public const double GlassOpacity = 0.72;
@@ -99,7 +100,17 @@ public sealed class LookUpPanel : Grid
     private readonly ToolbarDock _dock;
     private readonly Grid _body, _content;
     private readonly Border _card, _rim;
-    private WebView2CompositionControl _web;
+    /// <summary>One page of the box: Google, or Claude (5.04). Each keeps its own page while the other shows.</summary>
+    private sealed class Pane
+    {
+        public readonly bool Claude;
+        public WebView2CompositionControl Web = NewWeb();
+        public bool Started, Ready, HasPage, Loading, Failed;
+        public string? Pending, LastUrl;
+        public Pane(bool claude) => Claude = claude;
+    }
+    private readonly Pane _google = new(false), _claude = new(true);
+    private Pane _cur;
     private Grid _webArea = null!;
     // the browser engine is let go a few minutes after Look up closes, so it doesn't keep its memory (4.02)
     private readonly System.Windows.Threading.DispatcherTimer _idle = new() { Interval = TimeSpan.FromMinutes(3) };
@@ -108,14 +119,13 @@ public sealed class LookUpPanel : Grid
     private readonly ScaleTransform _scale = new(1, 1);
     private readonly TranslateTransform _slide = new();   // docked: the page sliding to the tool bar's other side
     private Look _look;
-    private bool _open, _started, _ready, _hasPage, _moving, _flipping;
+    private bool _open, _moving, _flipping;
     private RoomSide _side;   // docked: the side of the tool bar the page is on
     private Vector _anchor;   // docked: the tool bar's shift per unit of room on that side, for the edge it was anchored to
     private bool _revealed;   // docked: the page has faded in (after the room opened)
     private int _flips, _restZ;
     private int _gen;
     private double _room;
-    private string? _pending, _lastUrl;
     private Point _moveStart;
     private Thickness _moveOrigin;
 
@@ -168,6 +178,7 @@ public sealed class LookUpPanel : Grid
 
         _content = new Grid();
         _content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                     // rim
+        _content.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });                     // Google | Claude
         _content.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // page
         _body.Children.Add(_content);
 
@@ -182,17 +193,23 @@ public sealed class LookUpPanel : Grid
         _content.Children.Add(_rim);
 
         // ---- the page, in a rounded frame (concentric with the tool bar's and the card's corners)
-        _web = NewWeb();
+        _cur = _google;
         _idle.Tick += (_, _) => Release();
         _missing = MissingRuntimePanel();
         var webArea = _webArea = new Grid();
-        webArea.Children.Add(_web);
+        webArea.Children.Add(_google.Web);
+        _claude.Web.Visibility = Visibility.Collapsed;
+        webArea.Children.Add(_claude.Web);
+        webArea.Children.Add(BuildChooser());
         webArea.Children.Add(_missing);
+        var tabs = BuildTabs();
+        Grid.SetRow(tabs, 1);
+        _content.Children.Add(tabs);
         webArea.SizeChanged += (_, e) => webArea.Clip = new RectangleGeometry(new Rect(e.NewSize), 10, 10);
         var frame = new Border { CornerRadius = new CornerRadius(11), BorderThickness = new Thickness(1), Child = webArea };
         frame.SetResourceReference(Border.BorderBrushProperty, "B.Hair");
         frame.SetResourceReference(Border.BackgroundProperty, "B.Card");
-        Grid.SetRow(frame, 1);
+        Grid.SetRow(frame, 2);
         _content.Children.Add(frame);
 
         // ---- resize edges and grip (undocked)
@@ -237,11 +254,13 @@ public sealed class LookUpPanel : Grid
                 if (_s.LookUpUndocked) PlaceAtMouse(mouse); else PlaceHome();
                 ShowCard();
             }
-            if (!_started) { _started = true; InitWeb(); }
+            ShowTab(_s.LookUpClaude && _s.LookUpTab == "claude" ? _claude : _google);
             HoverChanged?.Invoke();
         }
-        if (q.Length > 0) Navigate(SearchUrl(q));
-        else if (!_hasPage) Navigate(HomeUrl);
+        Start(_cur);
+        if (_cur.Claude) OpenClaude(q);
+        else if (q.Length > 0) Navigate(_google, SearchUrl(q));
+        else if (!_google.HasPage) Navigate(_google, HomeUrl);
         FocusPage();
     }
 
@@ -293,17 +312,28 @@ public sealed class LookUpPanel : Grid
     public void Release()
     {
         _idle.Stop();
-        if (_open || !_started) return;
+        if (_open) return;
+        ReleasePane(_google);
+        ReleasePane(_claude);
+    }
+
+    /// <summary>Lets one pane's page go (the next time it shows, it loads again: Claude at the chat it was on).</summary>
+    private void ReleasePane(Pane p)
+    {
+        if (!p.Started) return;
+        int at = _webArea.Children.IndexOf(p.Web);
+        var vis = p.Web.Visibility;
         try
         {
-            _webArea.Children.Remove(_web);
-            _web.Dispose();
+            _webArea.Children.Remove(p.Web);
+            p.Web.Dispose();
         }
         catch { }
-        _web = NewWeb();
-        _webArea.Children.Insert(0, _web);
-        _started = _ready = _hasPage = false;
-        _pending = null;
+        p.Web = NewWeb();
+        p.Web.Visibility = vis;
+        _webArea.Children.Insert(Math.Max(0, at), p.Web);
+        p.Started = p.Ready = p.HasPage = p.Loading = false;
+        p.Pending = null;
     }
 
     /// <summary>After the window or the tool bar moved: follows the tool bar (docked) or stays inside the reading area.</summary>
@@ -674,9 +704,16 @@ public sealed class LookUpPanel : Grid
     }
 
     // ================================================================= the page
-    private async void InitWeb()
+    private void Start(Pane p)
     {
-        var web = _web;
+        if (p.Started) return;
+        p.Started = true;
+        InitWeb(p);
+    }
+
+    private async void InitWeb(Pane p)
+    {
+        var web = p.Web;
         try
         {
             _env ??= await CoreWebView2Environment.CreateAsync(null, DataFolder);
@@ -684,14 +721,15 @@ public sealed class LookUpPanel : Grid
         }
         catch (Exception)
         {
-            if (web != _web) return;   // let go meanwhile
+            if (web != p.Web) return;   // let go meanwhile
             // no WebView2 Runtime (or it failed to start): offer the browser instead
-            _web.Visibility = Visibility.Collapsed;
-            _missing.Visibility = Visibility.Visible;
+            p.Failed = true;
+            p.Web.Visibility = Visibility.Collapsed;
+            if (p == _cur) _missing.Visibility = Visibility.Visible;
             return;
         }
-        if (web != _web) return;
-        var core = _web.CoreWebView2;
+        if (web != p.Web) return;
+        var core = p.Web.CoreWebView2;
         core.Settings.AreDevToolsEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
         core.Settings.IsPasswordAutosaveEnabled = false;
@@ -701,38 +739,53 @@ public sealed class LookUpPanel : Grid
             if (!Uri.TryCreate(e.Uri, UriKind.Absolute, out var u)) return;
             if (u.Scheme is "about" or "data") return;
             bool web = u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp;
-            if (web && GoogleHost.IsMatch(u.Host)) return;
-            // everything that leaves Google goes to the default browser; other schemes are ignored
+            if (web && (p.Claude ? ClaudeHost.IsMatch(u.Host) : GoogleHost.IsMatch(u.Host))) { p.Loading = true; return; }
+            // everything that leaves Google (or Claude) goes to the default browser; other schemes are ignored
             e.Cancel = true;
             if (web) OpenExternal(u.AbsoluteUri);
         };
+        core.NavigationCompleted += (_, _) =>
+        {
+            p.Loading = false;
+            if (p.Claude) ClaudeLoaded();
+        };
         core.SourceChanged += (_, _) =>
         {
-            try { if (core.Source.StartsWith("http", StringComparison.OrdinalIgnoreCase)) _lastUrl = core.Source; } catch { }
+            try
+            {
+                if (!core.Source.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return;
+                p.LastUrl = core.Source;
+                if (p.Claude) RememberChat(core.Source);
+            }
+            catch { }
         };
         core.WebMessageReceived += (_, e) =>
         {
             string? m = null;
             try { m = e.TryGetWebMessageAsString(); } catch { }
-            if (m == EscMessage) Close();
+            if (m == EscMessage) { if (!HideChooser()) Close(); }
+            else if (p.Claude && m != null && m.StartsWith(ListMessage, StringComparison.Ordinal)) FillChooser(m[ListMessage.Length..]);
             else if (m == "rodspaette:key") Typing?.Typed();
             else if (m != null && m.StartsWith("rodspaette:chord:", StringComparison.Ordinal) && ParseChord(m) is KeyChord c) ChordPressed?.Invoke(c);
         };
         try { await core.AddScriptToExecuteOnDocumentCreatedAsync(EscScript); } catch { }
-        _ready = true;
+        p.Ready = true;
         ApplyTheme();
-        var url = _pending ?? HomeUrl;
-        _pending = null;
+        var url = p.Pending ?? (p.Claude ? ClaudeStartUrl : HomeUrl);
+        p.Pending = null;
+        p.HasPage = true;
+        p.Loading = true;
         core.Navigate(url);
         FocusPage();
     }
 
-    private void Navigate(string url)
+    private static void Navigate(Pane p, string url)
     {
-        _hasPage = true;
-        _lastUrl = url;
-        if (!_ready) { _pending = url; return; }
-        try { _web.CoreWebView2.Navigate(url); } catch { }
+        p.HasPage = true;
+        p.LastUrl = url;
+        if (!p.Ready) { p.Pending = url; return; }
+        p.Loading = true;
+        try { p.Web.CoreWebView2.Navigate(url); } catch { }
     }
 
     /// <summary>"rodspaette:chord:101:KeyL" → Ctrl+Shift+L (letters, digits and F-keys).</summary>
@@ -767,7 +820,7 @@ public sealed class LookUpPanel : Grid
     {
         Dispatcher.InvokeAsync(() =>
         {
-            if (_open && _ready && IsVisible && _web.Visibility == Visibility.Visible) _web.Focus();
+            if (_open && _cur.Ready && IsVisible && _cur.Web.Visibility == Visibility.Visible && !ChooserOpen) _cur.Web.Focus();
         }, DispatcherPriority.Input);
     }
 
@@ -776,10 +829,13 @@ public sealed class LookUpPanel : Grid
     {
         try
         {
-            _web.DefaultBackgroundColor = ToDrawing(Theme.GetBrush("Card"));
-            if (_ready)
-                _web.CoreWebView2.Profile.PreferredColorScheme =
-                    Theme.Current == AppTheme.Dark ? CoreWebView2PreferredColorScheme.Dark : CoreWebView2PreferredColorScheme.Light;
+            foreach (var p in new[] { _google, _claude })
+            {
+                p.Web.DefaultBackgroundColor = ToDrawing(Theme.GetBrush("Card"));
+                if (p.Ready)
+                    p.Web.CoreWebView2.Profile.PreferredColorScheme =
+                        Theme.Current == AppTheme.Dark ? CoreWebView2PreferredColorScheme.Dark : CoreWebView2PreferredColorScheme.Light;
+            }
         }
         catch { }
     }
@@ -802,7 +858,7 @@ public sealed class LookUpPanel : Grid
         msg.SetResourceReference(TextBlock.ForegroundProperty, "B.Text2");
         var open = new Button { Content = "Open in browser", MinWidth = 130, Margin = new Thickness(0, 16, 0, 0), HorizontalAlignment = HorizontalAlignment.Center };
         open.SetResourceReference(StyleProperty, "AccentButton");
-        open.Click += (_, _) => OpenExternal(_lastUrl ?? HomeUrl);
+        open.Click += (_, _) => OpenExternal(_cur.LastUrl ?? (_cur.Claude ? ClaudeStartUrl : HomeUrl));
         var install = new Button { Content = "Get WebView2", MinWidth = 130, Margin = new Thickness(0, 8, 0, 0), HorizontalAlignment = HorizontalAlignment.Center };
         install.SetResourceReference(StyleProperty, "PlainButton");
         install.Click += (_, _) => OpenExternal(GetRuntimeUrl);

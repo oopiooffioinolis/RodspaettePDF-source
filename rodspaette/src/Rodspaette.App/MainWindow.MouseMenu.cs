@@ -107,8 +107,10 @@ public partial class MainWindow
             _rPending = false;
             PopupMenu.Current?.Close();
             var all = MouseActions().ToDictionary(a => a.Id);
-            var slots = MouseMenuSlots().Select(id => (all[id].Label, all[id].Icon)).ToList();
-            _radial.Show(_rStart, slots);
+            var ids = MouseMenuSlots();
+            var slots = ids.Select(id => (all[id].Label, all[id].Icon)).ToList();
+            var colours = ids.Select(id => _s.ToolColors.ContainsKey(id) ? DialColors(id).ToArray() : null).ToList();
+            _radial.Show(_rStart, slots, colours);
             _radial.Track(e.GetPosition(ViewerHost));
             Mouse.Capture(_radial);
             e.Handled = true;
@@ -118,14 +120,51 @@ public partial class MainWindow
             _rPending = false;
             if (!_radial.IsOpen) return;   // a plain right click: the normal menu opens
             e.Handled = true;
-            int sel = _radial.Selected;
+            int sel = _radial.Selected, col = _radial.SelectedColor;
             CloseRadial();
             if (sel < 0) return;
             var id = MouseMenuSlots()[sel];
+            // let go on one of the tool's colours: the tool starts with that colour
+            if (col >= 0 && _s.ToolColors.ContainsKey(id)) SetToolColor(id, DialColors(id)[col]);
             var action = MouseActions().FirstOrDefault(a => a.Id == id);
             if (action != null) Dispatcher.InvokeAsync(action.Run);
         };
         _radial.LostMouseCapture += (_, _) => { if (_radial.IsOpen && Mouse.RightButton != MouseButtonState.Pressed) CloseRadial(); };
+    }
+
+    // ---------------------------------------------------- the dial's colours (5.02)
+    /// <summary>The three colours on a markup tool's outer ring, until it has been used: yellow, red, green.</summary>
+    private static readonly string[] DialDefaults = { "#FFD60A", "#E5341F", "#34C759" };
+
+    private List<string> DialColors(string key)
+    {
+        if (!_s.DialColors.TryGetValue(key, out var l) || l.Count != 3) _s.DialColors[key] = l = DialDefaults.ToList();
+        return l;
+    }
+
+    /// <summary>A tool's colour was chosen (anywhere): it is on that tool's ring from now on. A colour already there
+    /// keeps its place (the ring doesn't shuffle under the hand); a new one takes the place of the one used least
+    /// recently, a colour never used first.</summary>
+    private void NoteColourUse(string key, string hex)
+    {
+        static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        var ring = DialColors(key);
+        if (!_s.DialRecent.TryGetValue(key, out var recent)) _s.DialRecent[key] = recent = new List<string>();
+        if (recent.Count == 0 && _s.ToolColors.TryGetValue(key, out var was)) recent.Add(was);   // (the colour it had counts as used)
+        if (!ring.Any(h => Same(h, hex)))
+        {
+            int victim = 2, oldest = -1;
+            for (int i = 2; i >= 0; i--)
+            {
+                int age = recent.FindIndex(h => Same(h, ring[i]));
+                if (age < 0) age = int.MaxValue;
+                if (age > oldest) { oldest = age; victim = i; }
+            }
+            ring[victim] = hex;
+        }
+        recent.RemoveAll(h => Same(h, hex));
+        recent.Insert(0, hex);
+        if (recent.Count > 12) recent.RemoveRange(12, recent.Count - 12);
     }
 
     private void CloseRadial()
@@ -142,6 +181,7 @@ public partial class MainWindow
         SettingsToolsSwitch.IsChecked = _s.ToolbarTools;
         SettingsGlassSwitch.IsChecked = _s.ToolbarTransparency;
         SettingsUndockSwitch.IsChecked = _s.LookUpUndocked;
+        SettingsClaudeSwitch.IsChecked = _s.LookUpClaude;
         SettingsVersion.Text = "Version " + AppInfo.Version;
         SettingsUpdateItem.IsEnabled = !_updating;
         SettingsUpdateText.Text = _updating ? "Updating…" : "Update app";
@@ -219,6 +259,14 @@ public partial class MainWindow
         _s.LookUpUndocked = SettingsUndockSwitch.IsChecked == true;
         _s.Save();
         _lookUp?.ModeChanged();
+    }
+
+    private void SettingsClaude_Click(object sender, RoutedEventArgs e)
+    {
+        _s.LookUpClaude = SettingsClaudeSwitch.IsChecked == true;
+        if (_s.LookUpClaude) _s.LookUpTab = "claude";   // turned on: the next Look up opens on Claude
+        _s.Save();
+        _lookUp?.ClaudeChanged();
     }
 
     /// <summary>Right-click on the start page (no PDF open): only what applies there.</summary>
